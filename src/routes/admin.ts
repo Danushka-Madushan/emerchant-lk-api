@@ -47,7 +47,9 @@ adminRoutes.get("/applications", async (c) => {
 adminRoutes.post("/applications/:id/approve", async (c) => {
   const admin = c.get("authUser")!;
   const id = c.req.param("id");
-  const body = await c.req.json<{ password?: unknown }>().catch(() => ({}));
+  const body = await c.req
+    .json<{ password?: unknown }>()
+    .catch((): { password?: unknown } => ({}));
   const prisma = c.get("prisma");
 
   const app = await prisma.merchantApplication.findUnique({ where: { id } });
