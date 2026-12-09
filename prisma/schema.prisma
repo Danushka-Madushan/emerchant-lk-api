@@ -1,0 +1,160 @@
+﻿generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  ADMIN
+  MERCHANT
+}
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum MerchantPlan {
+  STARTER
+  GROWTH
+  ENTERPRISE
+}
+
+enum ApplicationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  VERIFIED
+  REJECTED
+}
+
+model User {
+  id           String        @id @default(cuid())
+  email        String        @unique
+  passwordHash String
+  role         UserRole
+  status       AccountStatus @default(ACTIVE)
+  merchantId   String?
+  merchant     Merchant?     @relation(fields: [merchantId], references: [id], onDelete: SetNull)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@index([merchantId])
+}
+
+model Merchant {
+  id             String          @id @default(cuid())
+  businessName   String
+  contactName    String
+  email          String          @unique
+  phone          String?
+  bankName       String
+  accountNumber  String
+  accountHolder  String?
+  plan           MerchantPlan    @default(STARTER)
+  status         AccountStatus   @default(ACTIVE)
+  users          User[]
+  inventoryItems InventoryItem[]
+  payments       Payment[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+}
+
+model MerchantApplication {
+  id            String            @id @default(cuid())
+  businessName  String
+  contactName   String
+  email         String
+  phone         String
+  bankName      String
+  accountNumber String
+  accountHolder String?
+  plan          MerchantPlan      @default(STARTER)
+  notes         String?
+  status        ApplicationStatus @default(PENDING)
+  reviewedAt    DateTime?
+  reviewedBy    String?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  @@index([status, createdAt(sort: Desc)])
+}
+
+model InventoryItem {
+  id            String   @id @default(cuid())
+  merchantId    String
+  merchant      Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  sku           String
+  name          String
+  description   String?
+  unitPrice     Decimal  @db.Decimal(12, 2)
+  stockQuantity Int      @default(0)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([merchantId, sku])
+  @@index([merchantId, isActive])
+}
+
+model Payment {
+  id                 String              @id @default(cuid())
+  merchantId         String?
+  merchant           Merchant?           @relation(fields: [merchantId], references: [id], onDelete: SetNull)
+  orderId            String              @unique
+  merchantName       String              @default("Lanka Living")
+  amount             Decimal             @db.Decimal(12, 2)
+  currency           String              @default("LKR")
+  bankName           String
+  accountNumber      String
+  accountHolder      String?
+  buyerPhone         String?
+  items              Json?
+  stockHoldMinutes   Int                 @default(15)
+  stockHoldExpiresAt DateTime?
+  courierName        String?
+  trackingNumber     String?
+  status             PaymentStatus       @default(PENDING)
+  paymentLink        String
+  receipts           ReceiptSubmission[]
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  @@index([merchantId, createdAt(sort: Desc)])
+}
+
+model ReceiptSubmission {
+  id                 String    @id @default(cuid())
+  paymentId          String
+  payment            Payment   @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  ocrReceiptId       String?
+  imageUrl           String
+  imageDisplayUrl    String?
+  imageDeleteUrl     String?
+  sourceFileName     String?
+  sourceFileType     String?
+  wasPdfConverted    Boolean   @default(false)
+  riskScore          Float?
+  riskLevel          String?
+  recommendation     String?
+  detectedBank       String?
+  extractedAmount    String?
+  extractedReference String?
+  extractedDatetime  String?
+  extractedAccount   String?
+  extractedStatus    String?
+  signals            Json?
+  ocrPayload         Json?
+  verdict            String    @default("pending")
+  verdictAt          DateTime?
+  createdAt          DateTime  @default(now())
+
+  @@index([paymentId, createdAt(sort: Desc)])
+}

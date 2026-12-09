@@ -1,0 +1,7 @@
+﻿DATABASE_URL="postgresql://postgres:PASSWORD@HOST:6543/postgres?pgbouncer=true"
+JWT_SECRET="replace-with-long-random-secret"
+IMGBB_API_KEY=""
+OCR_API_URL="http://localhost:8000"
+RECEIPT_PORTAL_URL="http://localhost:5173"
+ADMIN_BOOTSTRAP_EMAIL="admin@emerchantlk.app"
+ADMIN_BOOTSTRAP_PASSWORD="ChangeMe123!"

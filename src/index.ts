@@ -1,0 +1,66 @@
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { createPrismaClient } from "./lib/prisma";
+import { adminRoutes } from "./routes/admin";
+import { authRoutes } from "./routes/auth";
+import { merchantRoutes } from "./routes/merchant";
+import { publicRoutes } from "./routes/public";
+import type { AppEnv } from "./types";
+
+const app = new Hono<AppEnv>();
+
+app.use("*", async (c, next) => {
+  const rawOrigins =
+    c.env.CORS_ALLOWED_ORIGINS ??
+    "http://localhost:5173,http://localhost:5174,http://localhost:5175";
+  const allowed = rawOrigins
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const middleware = cors({
+    origin: (origin) => {
+      if (!origin) return allowed[0] ?? "*";
+      if (allowed.includes("*") || allowed.includes(origin)) return origin;
+      return allowed[0] ?? "";
+    },
+    allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowHeaders: ["Content-Type", "Authorization"],
+    maxAge: 86400,
+  });
+
+  return middleware(c, next);
+});
+
+app.use("/api/*", async (c, next) => {
+  const prisma = createPrismaClient(c.env.DATABASE_URL);
+  c.set("prisma", prisma);
+  try {
+    await next();
+  } finally {
+    await prisma.$disconnect().catch(() => {});
+  }
+});
+
+app.get("/health", (c) =>
+  c.json({
+    ok: true,
+    service: "emerchant-lk-api",
+    runtime: "cloudflare-workers-hono",
+  })
+);
+
+app.route("/api/auth", authRoutes);
+app.route("/api/public", publicRoutes);
+app.route("/api/merchant", merchantRoutes);
+app.route("/api/admin", adminRoutes);
+
+// Backwards-compatible public aliases for receipt-portal
+app.route("/api", publicRoutes);
+
+app.onError((err, c) => {
+  console.error("Unhandled API error:", err);
+  return c.json({ error: err.message || "Internal server error." }, 500);
+});
+
+export default app;

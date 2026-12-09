@@ -1,0 +1,308 @@
+import { Prisma } from "@prisma/client";
+import { Hono } from "hono";
+import { randomHex } from "../lib/auth";
+import { buildPaymentLink, sanitizeItems, serializePayment } from "../lib/payments";
+import { requireAuth } from "../middleware/auth";
+import type { AppEnv } from "../types";
+
+export const merchantRoutes = new Hono<AppEnv>();
+
+merchantRoutes.use("*", requireAuth(["MERCHANT", "ADMIN"]));
+
+merchantRoutes.get("/payments", async (c) => {
+  const user = c.get("authUser")!;
+  const prisma = c.get("prisma");
+
+  const where = user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" };
+  const payments = await prisma.payment.findMany({
+    where,
+    include: { receipts: { orderBy: { createdAt: "desc" } } },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+  });
+
+  return c.json({ payments: payments.map(serializePayment) });
+});
+
+merchantRoutes.post("/payments", async (c) => {
+  const user = c.get("authUser")!;
+  const prisma = c.get("prisma");
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (!body) {
+    return c.json({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const merchant = user.merchantId
+    ? await prisma.merchant.findUnique({ where: { id: user.merchantId } })
+    : null;
+
+  const orderId = typeof body.orderId === "string" ? body.orderId.trim() : "";
+  const merchantName =
+    typeof body.merchantName === "string" && body.merchantName.trim()
+      ? body.merchantName.trim()
+      : merchant?.businessName ?? "eMerchantLK Store";
+  const bankName =
+    typeof body.bankName === "string" && body.bankName.trim()
+      ? body.bankName.trim()
+      : merchant?.bankName ?? "";
+  const accountNumber =
+    typeof body.accountNumber === "string" && body.accountNumber.trim()
+      ? body.accountNumber.trim()
+      : merchant?.accountNumber ?? "";
+  const accountHolder =
+    typeof body.accountHolder === "string" && body.accountHolder.trim()
+      ? body.accountHolder.trim()
+      : merchant?.accountHolder ?? null;
+  const buyerPhone =
+    typeof body.buyerPhone === "string" && body.buyerPhone.trim()
+      ? body.buyerPhone.trim()
+      : null;
+  const courierName =
+    typeof body.courierName === "string" && body.courierName.trim()
+      ? body.courierName.trim()
+      : "Local Express";
+  const currency =
+    typeof body.currency === "string" && body.currency.trim()
+      ? body.currency.trim().toUpperCase().slice(0, 8)
+      : "LKR";
+
+  const amountNum = Number(body.amount);
+  if (!orderId || orderId.length > 64) {
+    return c.json({ error: "Order ID is required (1–64 characters)." }, 400);
+  }
+  if (!Number.isFinite(amountNum) || amountNum <= 0 || amountNum > 999_999_999) {
+    return c.json({ error: "Amount must be a positive number." }, 400);
+  }
+  if (!bankName || !accountNumber) {
+    return c.json({ error: "Bank name and account number are required." }, 400);
+  }
+
+  const holdRaw = Number(body.stockHoldMinutes ?? 15);
+  const stockHoldMinutes = Number.isFinite(holdRaw)
+    ? Math.max(1, Math.min(1440, Math.round(holdRaw)))
+    : 15;
+  const stockHoldExpiresAt = new Date(Date.now() + stockHoldMinutes * 60 * 1000);
+  const items = sanitizeItems(body.items);
+  const paymentId = `pay_${randomHex(6)}`;
+  const paymentLink = buildPaymentLink(c.env.RECEIPT_PORTAL_URL ?? "", paymentId);
+
+  const created = await prisma.payment.create({
+    data: {
+      id: paymentId,
+      merchantId: user.merchantId,
+      orderId,
+      merchantName: merchantName.slice(0, 80),
+      amount: new Prisma.Decimal(amountNum.toFixed(2)),
+      currency,
+      bankName: bankName.slice(0, 80),
+      accountNumber: accountNumber.slice(0, 40),
+      accountHolder: accountHolder ? accountHolder.slice(0, 80) : null,
+      buyerPhone: buyerPhone ? buyerPhone.slice(0, 32) : null,
+      items: items.length > 0 ? (items as unknown as Prisma.InputJsonValue) : undefined,
+      stockHoldMinutes,
+      stockHoldExpiresAt,
+      courierName: courierName.slice(0, 80),
+      status: "PENDING",
+      paymentLink,
+    },
+    include: { receipts: true },
+  });
+
+  return c.json({ payment: serializePayment(created) }, 201);
+});
+
+merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
+  const user = c.get("authUser")!;
+  const prisma = c.get("prisma");
+  const trimmedId = decodeURIComponent(c.req.param("paymentId")).trim();
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+
+  const verdict = body?.verdict;
+  if (verdict !== "approved" && verdict !== "rejected_fraud") {
+    return c.json({ error: 'verdict must be "approved" or "rejected_fraud".' }, 400);
+  }
+
+  const courierName =
+    typeof body?.courierName === "string" && body.courierName.trim()
+      ? body.courierName.trim().slice(0, 80)
+      : undefined;
+  const trackingNumber =
+    typeof body?.trackingNumber === "string" && body.trackingNumber.trim()
+      ? body.trackingNumber.trim().slice(0, 80)
+      : undefined;
+
+  const payment = await prisma.payment.findFirst({
+    where: {
+      OR: [{ id: trimmedId }, { orderId: trimmedId }],
+      ...(user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" }),
+    },
+    include: { receipts: { orderBy: { createdAt: "desc" } } },
+  });
+
+  if (!payment) {
+    return c.json({ error: `Payment "${trimmedId}" was not found.` }, 404);
+  }
+
+  const latestReceipt = payment.receipts[0];
+  if (!latestReceipt) {
+    return c.json({ error: "Cannot record a verdict before a receipt is uploaded." }, 400);
+  }
+
+  let ocrVerdictResult: unknown = null;
+  let ocrSyncWarning: string | null = null;
+  if (latestReceipt.ocrReceiptId && latestReceipt.verdict !== verdict && c.env.OCR_API_URL) {
+    const formBody = new URLSearchParams({ verdict });
+    if (payment.buyerPhone) {
+      formBody.set("buyer_phone", payment.buyerPhone);
+    }
+    const ocrBase = c.env.OCR_API_URL.replace(/\/+$/, "");
+    const ocrRes = await fetch(
+      `${ocrBase}/receipts/${encodeURIComponent(latestReceipt.ocrReceiptId)}/verdict`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: formBody.toString(),
+      }
+    ).catch((err) => {
+      ocrSyncWarning = err instanceof Error ? err.message : "OCR sync failed";
+      return null;
+    });
+
+    if (ocrRes?.ok) {
+      ocrVerdictResult = await ocrRes.json().catch(() => null);
+    } else if (ocrRes) {
+      ocrSyncWarning = `OCR API verdict returned HTTP ${ocrRes.status}`;
+    }
+  }
+
+  const nextStatus = verdict === "approved" ? "VERIFIED" : "REJECTED";
+  const updated = await prisma.$transaction(async (tx) => {
+    await tx.receiptSubmission.update({
+      where: { id: latestReceipt.id },
+      data: { verdict, verdictAt: new Date() },
+    });
+
+    return tx.payment.update({
+      where: { id: payment.id },
+      data: {
+        status: nextStatus,
+        ...(courierName !== undefined ? { courierName } : {}),
+        ...(trackingNumber !== undefined ? { trackingNumber } : {}),
+      },
+      include: { receipts: { orderBy: { createdAt: "desc" } } },
+    });
+  });
+
+  return c.json({
+    payment: serializePayment(updated),
+    ocrVerdictResult,
+    ocrSyncWarning,
+  });
+});
+
+merchantRoutes.get("/inventory", async (c) => {
+  const user = c.get("authUser")!;
+  if (!user.merchantId) {
+    return c.json({ items: [] });
+  }
+  const prisma = c.get("prisma");
+  const items = await prisma.inventoryItem.findMany({
+    where: { merchantId: user.merchantId },
+    orderBy: { createdAt: "desc" },
+  });
+  return c.json({
+    items: items.map((item) => ({
+      ...item,
+      unitPrice: item.unitPrice.toFixed(2),
+    })),
+  });
+});
+
+merchantRoutes.post("/inventory", async (c) => {
+  const user = c.get("authUser")!;
+  if (!user.merchantId) {
+    return c.json({ error: "Merchant profile required." }, 400);
+  }
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  const sku = typeof body?.sku === "string" ? body.sku.trim().toUpperCase() : "";
+  const name = typeof body?.name === "string" ? body.name.trim() : "";
+  const description =
+    typeof body?.description === "string" && body.description.trim()
+      ? body.description.trim().slice(0, 300)
+      : null;
+  const unitPrice = Number(body?.unitPrice);
+  const stockQuantity = Math.max(0, Math.round(Number(body?.stockQuantity ?? 0) || 0));
+
+  if (!sku || !name || !Number.isFinite(unitPrice) || unitPrice < 0) {
+    return c.json({ error: "SKU, name, and valid unitPrice are required." }, 400);
+  }
+
+  const prisma = c.get("prisma");
+  const item = await prisma.inventoryItem.create({
+    data: {
+      merchantId: user.merchantId,
+      sku: sku.slice(0, 40),
+      name: name.slice(0, 120),
+      description,
+      unitPrice: new Prisma.Decimal(unitPrice.toFixed(2)),
+      stockQuantity,
+    },
+  });
+
+  return c.json({ item: { ...item, unitPrice: item.unitPrice.toFixed(2) } }, 201);
+});
+
+merchantRoutes.patch("/inventory/:id", async (c) => {
+  const user = c.get("authUser")!;
+  const id = c.req.param("id");
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (!body || !user.merchantId) {
+    return c.json({ error: "Invalid request." }, 400);
+  }
+
+  const prisma = c.get("prisma");
+  const existing = await prisma.inventoryItem.findFirst({
+    where: { id, merchantId: user.merchantId },
+  });
+  if (!existing) {
+    return c.json({ error: "Inventory item not found." }, 404);
+  }
+
+  const updated = await prisma.inventoryItem.update({
+    where: { id },
+    data: {
+      ...(typeof body.name === "string" && body.name.trim()
+        ? { name: body.name.trim().slice(0, 120) }
+        : {}),
+      ...(typeof body.stockQuantity === "number"
+        ? { stockQuantity: Math.max(0, Math.round(body.stockQuantity)) }
+        : {}),
+      ...(typeof body.unitPrice === "number" && body.unitPrice >= 0
+        ? { unitPrice: new Prisma.Decimal(body.unitPrice.toFixed(2)) }
+        : {}),
+      ...(typeof body.isActive === "boolean" ? { isActive: body.isActive } : {}),
+    },
+  });
+
+  return c.json({ item: { ...updated, unitPrice: updated.unitPrice.toFixed(2) } });
+});
+
+merchantRoutes.delete("/inventory/:id", async (c) => {
+  const user = c.get("authUser")!;
+  const id = c.req.param("id");
+  if (!user.merchantId) {
+    return c.json({ error: "Merchant profile required." }, 400);
+  }
+  const prisma = c.get("prisma");
+  const existing = await prisma.inventoryItem.findFirst({
+    where: { id, merchantId: user.merchantId },
+  });
+  if (!existing) {
+    return c.json({ error: "Inventory item not found." }, 404);
+  }
+  await prisma.inventoryItem.delete({ where: { id } });
+  return c.json({ deleted: true });
+});

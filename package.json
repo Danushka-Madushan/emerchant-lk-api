@@ -1,0 +1,29 @@
+﻿{
+  "name": "emerchant-lk-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "prisma generate && wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "hono": "^4.12.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260401.0",
+    "@types/pg": "^8.23.1",
+    "prisma": "7.10.1",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.171.0"
+  },
+  "engines": {
+    "node": "24.x"
+  }
+}

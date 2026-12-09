@@ -1,0 +1,268 @@
+import type { Prisma } from "@prisma/client";
+import { Hono } from "hono";
+import { uploadImageToImgbb } from "../lib/imgbb";
+import { serializePayment } from "../lib/payments";
+import type { AppEnv } from "../types";
+
+export const publicRoutes = new Hono<AppEnv>();
+
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+]);
+
+interface OcrFieldValue {
+  value?: unknown;
+  raw?: unknown;
+  confidence?: unknown;
+}
+
+interface OcrPayloadShape {
+  receipt_id?: unknown;
+  risk?: {
+    score?: unknown;
+    level?: unknown;
+    recommendation?: unknown;
+  };
+  bank?: {
+    name?: unknown;
+  };
+  fields?: {
+    amount?: OcrFieldValue | null;
+    reference?: OcrFieldValue | null;
+    datetime?: OcrFieldValue | null;
+    beneficiary_account?: OcrFieldValue | null;
+    status?: unknown;
+  };
+  signals?: unknown;
+}
+
+function asStringOrNull(val: unknown): string | null {
+  if (typeof val === "string" && val.trim()) return val.trim();
+  if (typeof val === "number" && Number.isFinite(val)) return String(val);
+  return null;
+}
+
+publicRoutes.get("/payments/:paymentId", async (c) => {
+  const trimmed = decodeURIComponent(c.req.param("paymentId")).trim();
+  if (!trimmed) {
+    return c.json({ error: "Payment ID is required." }, 400);
+  }
+
+  const prisma = c.get("prisma");
+  const payment = await prisma.payment.findFirst({
+    where: { OR: [{ id: trimmed }, { orderId: trimmed }] },
+    include: { receipts: { orderBy: { createdAt: "desc" } } },
+  });
+
+  if (!payment) {
+    return c.json({ error: `Payment "${trimmed}" was not found.` }, 404);
+  }
+
+  return c.json({ payment: serializePayment(payment) });
+});
+
+publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
+  const trimmedId = decodeURIComponent(c.req.param("paymentId")).trim();
+  let formData: FormData;
+  try {
+    formData = await c.req.formData();
+  } catch {
+    return c.json({ error: "Expected multipart/form-data payload." }, 400);
+  }
+
+  const imageEntry = formData.get("image");
+  if (!(imageEntry instanceof File) || imageEntry.size === 0) {
+    return c.json({ error: "Receipt image file is required." }, 400);
+  }
+  if (imageEntry.size > MAX_UPLOAD_BYTES) {
+    return c.json({ error: "Receipt image exceeds 10 MB limit." }, 413);
+  }
+  const mimeType = imageEntry.type.toLowerCase();
+  const hasAllowedExt = /\.(jpe?g|png|webp)$/i.test(imageEntry.name || "");
+  if (mimeType ? !ALLOWED_IMAGE_TYPES.has(mimeType) : !hasAllowedExt) {
+    return c.json(
+      { error: `Unsupported image type "${imageEntry.type || imageEntry.name}".` },
+      415
+    );
+  }
+
+  const prisma = c.get("prisma");
+  const existing = await prisma.payment.findFirst({
+    where: { OR: [{ id: trimmedId }, { orderId: trimmedId }] },
+  });
+
+  if (!existing) {
+    return c.json({ error: `Payment "${trimmedId}" was not found.` }, 404);
+  }
+  if (existing.status === "VERIFIED") {
+    return c.json({ error: "This payment has already been verified." }, 409);
+  }
+
+  let parsedOcr: OcrPayloadShape | null = null;
+  const ocrRaw = formData.get("ocrResult");
+  if (typeof ocrRaw === "string" && ocrRaw.trim()) {
+    try {
+      parsedOcr = JSON.parse(ocrRaw) as OcrPayloadShape;
+    } catch {
+      return c.json({ error: "ocrResult must be valid JSON." }, 400);
+    }
+  } else if (c.env.OCR_API_URL) {
+    // Server-to-server OCR verification so buyers cannot tamper with OCR scores
+    const ocrForm = new FormData();
+    ocrForm.append("file", imageEntry, imageEntry.name || "receipt.png");
+    ocrForm.append("order_id", existing.orderId);
+    ocrForm.append("expected_amount", existing.amount.toFixed(2));
+    ocrForm.append("expected_account", existing.accountNumber);
+    if (existing.buyerPhone) {
+      ocrForm.append("buyer_phone", existing.buyerPhone);
+    }
+
+    const ocrBase = c.env.OCR_API_URL.replace(/\/+$/, "");
+    const ocrRes = await fetch(`${ocrBase}/verify-receipt`, {
+      method: "POST",
+      body: ocrForm,
+    }).catch(() => null);
+
+    if (ocrRes?.ok) {
+      parsedOcr = (await ocrRes.json().catch(() => null)) as OcrPayloadShape | null;
+    }
+  }
+
+  const sourceFileName =
+    typeof formData.get("sourceFileName") === "string"
+      ? String(formData.get("sourceFileName")).slice(0, 180)
+      : imageEntry.name;
+  const sourceFileType =
+    typeof formData.get("sourceFileType") === "string"
+      ? String(formData.get("sourceFileType")).slice(0, 80)
+      : imageEntry.type;
+  const wasPdfConverted = formData.get("wasPdfConverted") === "true";
+
+  const uploaded = await uploadImageToImgbb(
+    imageEntry,
+    c.env.IMGBB_API_KEY,
+    imageEntry.name || "receipt.png"
+  );
+
+  const ocrReceiptId = asStringOrNull(parsedOcr?.receipt_id);
+  const riskScore =
+    typeof parsedOcr?.risk?.score === "number" && Number.isFinite(parsedOcr.risk.score)
+      ? parsedOcr.risk.score
+      : null;
+  const riskLevel = asStringOrNull(parsedOcr?.risk?.level);
+  const recommendation = asStringOrNull(parsedOcr?.risk?.recommendation);
+  const detectedBank = asStringOrNull(parsedOcr?.bank?.name);
+  const extractedAmount = asStringOrNull(
+    parsedOcr?.fields?.amount?.value ?? parsedOcr?.fields?.amount?.raw
+  );
+  const extractedReference = asStringOrNull(
+    parsedOcr?.fields?.reference?.value ?? parsedOcr?.fields?.reference?.raw
+  );
+  const extractedDatetime = asStringOrNull(
+    parsedOcr?.fields?.datetime?.value ?? parsedOcr?.fields?.datetime?.raw
+  );
+  const extractedAccount = asStringOrNull(
+    parsedOcr?.fields?.beneficiary_account?.value ??
+      parsedOcr?.fields?.beneficiary_account?.raw
+  );
+
+  let extractedStatus: string | null = null;
+  const rawStatus = parsedOcr?.fields?.status;
+  if (typeof rawStatus === "string") {
+    extractedStatus = rawStatus;
+  } else if (rawStatus && typeof rawStatus === "object") {
+    const statusObj = rawStatus as OcrFieldValue;
+    extractedStatus = asStringOrNull(statusObj.value ?? statusObj.raw);
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    await tx.receiptSubmission.create({
+      data: {
+        paymentId: existing.id,
+        ocrReceiptId,
+        imageUrl: uploaded.url,
+        imageDisplayUrl: uploaded.displayUrl,
+        imageDeleteUrl: uploaded.deleteUrl,
+        sourceFileName,
+        sourceFileType,
+        wasPdfConverted,
+        riskScore,
+        riskLevel,
+        recommendation,
+        detectedBank,
+        extractedAmount,
+        extractedReference,
+        extractedDatetime,
+        extractedAccount,
+        extractedStatus,
+        signals: Array.isArray(parsedOcr?.signals)
+          ? (parsedOcr.signals as unknown as Prisma.InputJsonValue)
+          : undefined,
+        ocrPayload: parsedOcr
+          ? (parsedOcr as unknown as Prisma.InputJsonValue)
+          : undefined,
+        verdict: "pending",
+      },
+    });
+
+    return tx.payment.update({
+      where: { id: existing.id },
+      data: { status: "PROCESSING" },
+      include: { receipts: { orderBy: { createdAt: "desc" } } },
+    });
+  });
+
+  return c.json({ payment: serializePayment(updated) }, 201);
+});
+
+publicRoutes.post("/applications", async (c) => {
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (!body) {
+    return c.json({ error: "Invalid JSON payload." }, 400);
+  }
+
+  const businessName = typeof body.businessName === "string" ? body.businessName.trim() : "";
+  const contactName = typeof body.contactName === "string" ? body.contactName.trim() : "";
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const phone = typeof body.phone === "string" ? body.phone.trim() : "";
+  const bankName = typeof body.bankName === "string" ? body.bankName.trim() : "";
+  const accountNumber = typeof body.accountNumber === "string" ? body.accountNumber.trim() : "";
+  const accountHolder =
+    typeof body.accountHolder === "string" && body.accountHolder.trim()
+      ? body.accountHolder.trim()
+      : null;
+  const notes =
+    typeof body.notes === "string" && body.notes.trim() ? body.notes.trim().slice(0, 500) : null;
+
+  const rawPlan = typeof body.plan === "string" ? body.plan.toUpperCase() : "STARTER";
+  const plan =
+    rawPlan === "GROWTH" || rawPlan === "ENTERPRISE" ? rawPlan : "STARTER";
+
+  if (!businessName || !contactName || !email || !phone || !bankName || !accountNumber) {
+    return c.json(
+      { error: "Business name, contact name, email, phone, bank name, and account number are required." },
+      400
+    );
+  }
+
+  const prisma = c.get("prisma");
+  const application = await prisma.merchantApplication.create({
+    data: {
+      businessName: businessName.slice(0, 120),
+      contactName: contactName.slice(0, 120),
+      email: email.slice(0, 160),
+      phone: phone.slice(0, 32),
+      bankName: bankName.slice(0, 80),
+      accountNumber: accountNumber.slice(0, 40),
+      accountHolder: accountHolder ? accountHolder.slice(0, 120) : null,
+      plan,
+      notes,
+    },
+  });
+
+  return c.json({ application }, 201);
+});

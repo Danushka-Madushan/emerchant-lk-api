@@ -1,0 +1,29 @@
+import type { PrismaClient, UserRole } from "@prisma/client";
+
+export interface Bindings {
+  DATABASE_URL: string;
+  JWT_SECRET: string;
+  IMGBB_API_KEY?: string;
+  OCR_API_URL?: string;
+  RECEIPT_PORTAL_URL?: string;
+  CORS_ALLOWED_ORIGINS?: string;
+  ADMIN_BOOTSTRAP_EMAIL?: string;
+  ADMIN_BOOTSTRAP_PASSWORD?: string;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  role: UserRole;
+  merchantId: string | null;
+}
+
+export interface Variables {
+  prisma: PrismaClient;
+  authUser?: AuthUser;
+}
+
+export type AppEnv = {
+  Bindings: Bindings;
+  Variables: Variables;
+};
