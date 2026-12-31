@@ -121,27 +121,49 @@ merchantRoutes.post("/payments", async (c) => {
   const paymentId = `pay_${randomHex(6)}`;
   const paymentLink = buildPaymentLink(c.env.RECEIPT_PORTAL_URL ?? "", paymentId);
 
-  const created = await prisma.payment.create({
-    data: {
-      id: paymentId,
-      merchantId: user.merchantId,
-      orderId,
-      merchantName: merchantName.slice(0, 80),
-      amount: new Prisma.Decimal(amountNum.toFixed(2)),
-      currency,
-      bankName: bankName.slice(0, 80),
-      accountNumber: accountNumber.slice(0, 40),
-      accountHolder: accountHolder ? accountHolder.slice(0, 80) : null,
-      buyerPhone: buyerPhone ? buyerPhone.slice(0, 32) : null,
-      items: items.length > 0 ? (items as unknown as Prisma.InputJsonValue) : undefined,
-      stockHoldMinutes,
-      stockHoldExpiresAt,
-      courierName: courierName.slice(0, 80),
-      status: "PENDING",
-      paymentLink,
-    },
-    include: { receipts: true },
-  });
+  let created;
+  try {
+    created = await prisma.$transaction(async (tx) => {
+      const payment = await tx.payment.create({
+        data: {
+          id: paymentId,
+          merchantId: user.merchantId,
+          orderId,
+          merchantName: merchantName.slice(0, 80),
+          amount: new Prisma.Decimal(amountNum.toFixed(2)),
+          currency,
+          bankName: bankName.slice(0, 80),
+          accountNumber: accountNumber.slice(0, 40),
+          accountHolder: accountHolder ? accountHolder.slice(0, 80) : null,
+          buyerPhone: buyerPhone ? buyerPhone.slice(0, 32) : null,
+          items: items.length > 0 ? (items as unknown as Prisma.InputJsonValue) : undefined,
+          stockHoldMinutes,
+          stockHoldExpiresAt,
+          courierName: courierName.slice(0, 80),
+          status: "PENDING",
+          paymentLink,
+        },
+      });
+      const quantities = new Map<string, number>();
+      for (const item of items) if (item.sku) quantities.set(item.sku, (quantities.get(item.sku) ?? 0) + item.quantity);
+      for (const [sku, quantity] of quantities) {
+        if (!user.merchantId) throw new Error("INVENTORY_MERCHANT_REQUIRED");
+        const inventory = await tx.inventoryItem.findFirst({ where: { merchantId: user.merchantId, sku, isActive: true } });
+        if (!inventory) throw new Error(`INVENTORY_SKU_NOT_FOUND:${sku}`);
+        const reserved = await tx.inventoryItem.updateMany({ where: { id: inventory.id, stockQuantity: { gte: quantity }, isActive: true }, data: { stockQuantity: { decrement: quantity } } });
+        if (reserved.count !== 1) throw new Error(`INSUFFICIENT_STOCK:${sku}`);
+        await tx.inventoryReservation.create({ data: { paymentId: payment.id, inventoryItemId: inventory.id, quantity, status: "HELD" } });
+      }
+      return tx.payment.findUniqueOrThrow({ where: { id: payment.id }, include: { receipts: true } });
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (message.startsWith("INSUFFICIENT_STOCK:")) return c.json({ error: `Insufficient inventory for SKU ${message.split(":")[1]}.` }, 409);
+    if (message.startsWith("INVENTORY_SKU_NOT_FOUND:")) return c.json({ error: `Inventory SKU ${message.split(":")[1]} is not active or does not exist for this merchant.` }, 400);
+    if (message === "INVENTORY_MERCHANT_REQUIRED") return c.json({ error: "Inventory reservations require a merchant account." }, 400);
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return c.json({ error: "A payment with this order ID already exists." }, 409);
+    throw error;
+  }
 
   return c.json({ payment: serializePayment(created) }, 201);
 });
@@ -219,6 +241,16 @@ merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
       where: { id: latestReceipt.id },
       data: { verdict, verdictAt: new Date() },
     });
+
+    const heldReservations = await tx.inventoryReservation.findMany({ where: { paymentId: payment.id, status: "HELD" } });
+    for (const reservation of heldReservations) {
+      if (nextStatus === "REJECTED") {
+        await tx.inventoryItem.update({ where: { id: reservation.inventoryItemId }, data: { stockQuantity: { increment: reservation.quantity } } });
+        await tx.inventoryReservation.update({ where: { id: reservation.id }, data: { status: "RELEASED", releasedAt: new Date() } });
+      } else {
+        await tx.inventoryReservation.update({ where: { id: reservation.id }, data: { status: "COMMITTED" } });
+      }
+    }
 
     return tx.payment.update({
       where: { id: payment.id },

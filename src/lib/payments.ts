@@ -1,6 +1,7 @@
 import type { Payment, ReceiptSubmission } from "@prisma/client";
 
 export interface OrderItemDTO {
+  sku?: string;
   name: string;
   quantity: number;
   unitPrice: number;
@@ -78,9 +79,10 @@ export function sanitizeItems(raw: unknown): OrderItemDTO[] {
     const obj = entry as Record<string, unknown>;
     const name = typeof obj.name === "string" ? obj.name.trim() : "";
     if (!name) continue;
+    const sku = typeof obj.sku === "string" && obj.sku.trim() ? obj.sku.trim().toUpperCase().slice(0, 40) : undefined;
     const quantity = Math.max(1, Math.min(999, Math.round(Number(obj.quantity ?? 1) || 1)));
     const unitPrice = Math.max(0, Number(obj.unitPrice ?? 0) || 0);
-    cleaned.push({ name: name.slice(0, 120), quantity, unitPrice });
+    cleaned.push({ ...(sku ? { sku } : {}), name: name.slice(0, 120), quantity, unitPrice });
   }
   return cleaned.slice(0, 50);
 }
@@ -90,6 +92,7 @@ function parseOrderItems(raw: unknown): OrderItemDTO[] {
   return raw
     .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
     .map((item) => ({
+      ...(typeof item.sku === "string" && item.sku.trim() ? { sku: item.sku.trim().toUpperCase().slice(0, 40) } : {}),
       name: String(item.name ?? "Order item"),
       quantity: Math.max(1, Number(item.quantity ?? 1) || 1),
       unitPrice: Math.max(0, Number(item.unitPrice ?? 0) || 0),

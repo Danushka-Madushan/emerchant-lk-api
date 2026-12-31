@@ -35,6 +35,12 @@ enum PaymentStatus {
   REJECTED
 }
 
+enum ReservationStatus {
+  HELD
+  COMMITTED
+  RELEASED
+}
+
 model User {
   id           String        @id @default(cuid())
   email        String        @unique
@@ -97,6 +103,7 @@ model InventoryItem {
   unitPrice     Decimal  @db.Decimal(12, 2)
   stockQuantity Int      @default(0)
   isActive      Boolean  @default(true)
+  reservations  InventoryReservation[]
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -124,10 +131,25 @@ model Payment {
   status             PaymentStatus       @default(PENDING)
   paymentLink        String
   receipts           ReceiptSubmission[]
+  reservations       InventoryReservation[]
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
 
   @@index([merchantId, createdAt(sort: Desc)])
+}
+
+model InventoryReservation {
+  id              String            @id @default(cuid())
+  paymentId       String
+  payment         Payment           @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  inventoryItemId String
+  inventoryItem   InventoryItem     @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  quantity        Int
+  status          ReservationStatus @default(HELD)
+  createdAt       DateTime          @default(now())
+  releasedAt      DateTime?
+  @@unique([paymentId, inventoryItemId])
+  @@index([status, createdAt])
 }
 
 model ReceiptSubmission {

@@ -69,11 +69,22 @@ export default {
     const prisma = createPrismaClient(env.DATABASE_URL);
     try {
       const now = new Date();
-      const expired = await prisma.payment.updateMany({
-        where: { status: "PENDING", stockHoldExpiresAt: { not: null, lt: now }, receipts: { none: {} } },
-        data: { status: "REJECTED" },
+      const expiredCount = await prisma.$transaction(async (tx) => {
+        const expiredPayments = await tx.payment.findMany({
+          where: { status: "PENDING", stockHoldExpiresAt: { not: null, lt: now }, receipts: { none: {} } },
+          select: { id: true }, take: 500,
+        });
+        for (const payment of expiredPayments) {
+          const held = await tx.inventoryReservation.findMany({ where: { paymentId: payment.id, status: "HELD" } });
+          for (const reservation of held) {
+            await tx.inventoryItem.update({ where: { id: reservation.inventoryItemId }, data: { stockQuantity: { increment: reservation.quantity } } });
+            await tx.inventoryReservation.update({ where: { id: reservation.id }, data: { status: "RELEASED", releasedAt: now } });
+          }
+          await tx.payment.update({ where: { id: payment.id }, data: { status: "REJECTED" } });
+        }
+        return expiredPayments.length;
       });
-      console.log(`Expired ${expired.count} unsubmitted payment links.`);
+      console.log(`Expired ${expiredCount} unsubmitted payment links and released held inventory.`);
     } finally {
       await prisma.$disconnect().catch(() => {});
     }
