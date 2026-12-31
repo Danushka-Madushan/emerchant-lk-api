@@ -200,6 +200,10 @@ merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
     return c.json({ error: `Payment "${trimmedId}" was not found.` }, 404);
   }
 
+  if (payment.status !== "PROCESSING") {
+    return c.json({ error: "A verdict can only be recorded for a payment currently under receipt review." }, 409);
+  }
+
   const latestReceipt = payment.receipts[0];
   if (!latestReceipt) {
     return c.json({ error: "Cannot record a verdict before a receipt is uploaded." }, 400);
@@ -245,10 +249,12 @@ merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
     const heldReservations = await tx.inventoryReservation.findMany({ where: { paymentId: payment.id, status: "HELD" } });
     for (const reservation of heldReservations) {
       if (nextStatus === "REJECTED") {
-        await tx.inventoryItem.update({ where: { id: reservation.inventoryItemId }, data: { stockQuantity: { increment: reservation.quantity } } });
-        await tx.inventoryReservation.update({ where: { id: reservation.id }, data: { status: "RELEASED", releasedAt: new Date() } });
+        const released = await tx.inventoryReservation.updateMany({ where: { id: reservation.id, status: "HELD" }, data: { status: "RELEASED", releasedAt: new Date() } });
+        if (released.count === 1) {
+          await tx.inventoryItem.update({ where: { id: reservation.inventoryItemId }, data: { stockQuantity: { increment: reservation.quantity } } });
+        }
       } else {
-        await tx.inventoryReservation.update({ where: { id: reservation.id }, data: { status: "COMMITTED" } });
+        await tx.inventoryReservation.updateMany({ where: { id: reservation.id, status: "HELD" }, data: { status: "COMMITTED" } });
       }
     }
 

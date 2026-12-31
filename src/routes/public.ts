@@ -83,11 +83,22 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
   }
   const mimeType = imageEntry.type.toLowerCase();
   const hasAllowedExt = /\.(jpe?g|png|webp)$/i.test(imageEntry.name || "");
-  if (mimeType ? !ALLOWED_IMAGE_TYPES.has(mimeType) : !hasAllowedExt) {
+  if (!ALLOWED_IMAGE_TYPES.has(mimeType) || !hasAllowedExt) {
     return c.json(
       { error: `Unsupported image type "${imageEntry.type || imageEntry.name}".` },
       415
     );
+  }
+
+  // MIME and filename are user-controlled. Check actual image signatures
+  // before hashing, forwarding to OCR, or uploading to remote image storage.
+  const header = new Uint8Array(await imageEntry.slice(0, 12).arrayBuffer());
+  const isJpeg = header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+  const isPng = header.length >= 8 && header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47 && header[4] === 0x0d && header[5] === 0x0a && header[6] === 0x1a && header[7] === 0x0a;
+  const isWebp = header.length >= 12 && String.fromCharCode(...header.slice(0, 4)) === "RIFF" && String.fromCharCode(...header.slice(8, 12)) === "WEBP";
+  const signatureMatches = mimeType === "image/jpeg" || mimeType === "image/jpg" ? isJpeg : mimeType === "image/png" ? isPng : mimeType === "image/webp" ? isWebp : false;
+  if (!signatureMatches) {
+    return c.json({ error: "The uploaded file content does not match a supported image type." }, 415);
   }
 
   const prisma = c.get("prisma");
@@ -98,8 +109,8 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
   if (!existing) {
     return c.json({ error: `Payment "${trimmedId}" was not found.` }, 404);
   }
-  if (existing.status === "VERIFIED") {
-    return c.json({ error: "This payment has already been verified." }, 409);
+  if (existing.status !== "PENDING" && existing.status !== "PROCESSING") {
+    return c.json({ error: "This payment is no longer accepting receipt uploads." }, 409);
   }
 
   // Server-side image fingerprint blocks exact duplicate receipt uploads.
@@ -114,14 +125,9 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
   }
 
   let parsedOcr: OcrPayloadShape | null = null;
-  const ocrRaw = formData.get("ocrResult");
-  if (typeof ocrRaw === "string" && ocrRaw.trim()) {
-    try {
-      parsedOcr = JSON.parse(ocrRaw) as OcrPayloadShape;
-    } catch {
-      return c.json({ error: "ocrResult must be valid JSON." }, 400);
-    }
-  } else if (c.env.OCR_API_URL) {
+  // OCR data is trusted only when returned by the server-side OCR service.
+  // Client-supplied OCR could forge risk scores, banks, and transaction refs.
+  if (c.env.OCR_API_URL) {
     // Server-to-server OCR verification so buyers cannot tamper with OCR scores
     const ocrForm = new FormData();
     ocrForm.append("file", imageEntry, imageEntry.name || "receipt.png");
@@ -136,6 +142,7 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
     const ocrRes = await fetch(`${ocrBase}/verify-receipt`, {
       method: "POST",
       body: ocrForm,
+      signal: AbortSignal.timeout(20_000),
     }).catch(() => null);
 
     if (ocrRes?.ok) {
@@ -160,16 +167,24 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
   );
 
   const ocrReceiptId = asStringOrNull(parsedOcr?.receipt_id);
-  const riskScore =
+  let riskScore =
     typeof parsedOcr?.risk?.score === "number" && Number.isFinite(parsedOcr.risk.score)
       ? parsedOcr.risk.score
       : null;
-  const riskLevel = asStringOrNull(parsedOcr?.risk?.level);
-  const recommendation = asStringOrNull(parsedOcr?.risk?.recommendation);
+  let riskLevel = asStringOrNull(parsedOcr?.risk?.level);
+  let recommendation = asStringOrNull(parsedOcr?.risk?.recommendation);
   const detectedBank = asStringOrNull(parsedOcr?.bank?.name);
   const extractedAmount = asStringOrNull(
     parsedOcr?.fields?.amount?.value ?? parsedOcr?.fields?.amount?.raw
   );
+  const amountDigits = extractedAmount?.replace(/[^0-9.]/g, "") ?? "";
+  const extractedAmountNumber = amountDigits && /^\d+(\.\d{1,2})?$/.test(amountDigits) ? Number(amountDigits) : null;
+  const amountMismatch = extractedAmountNumber !== null && Math.abs(extractedAmountNumber - Number(existing.amount)) > 0.01;
+  if (amountMismatch) {
+    riskLevel = "REVIEW";
+    recommendation = "manual_review_amount_mismatch";
+    riskScore = Math.max(riskScore ?? 0, 70);
+  }
   const extractedReference = asStringOrNull(
     parsedOcr?.fields?.reference?.value ?? parsedOcr?.fields?.reference?.raw
   );
@@ -224,9 +239,9 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
         extractedDatetime,
         extractedAccount,
         extractedStatus,
-        signals: Array.isArray(parsedOcr?.signals)
-          ? (parsedOcr.signals as unknown as Prisma.InputJsonValue)
-          : undefined,
+        signals: (Array.isArray(parsedOcr?.signals) ? parsedOcr.signals : []).concat(
+          amountMismatch ? [{ code: "AMOUNT_MISMATCH", weight: 70, detail: `OCR amount ${extractedAmount} does not match checkout amount ${existing.amount.toFixed(2)} ${existing.currency}.` }] : []
+        ) as unknown as Prisma.InputJsonValue,
         ocrPayload: parsedOcr
           ? (parsedOcr as unknown as Prisma.InputJsonValue)
           : undefined,
