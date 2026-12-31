@@ -1,7 +1,13 @@
 import type { PrismaClient, UserRole } from "@prisma/client";
 
+export interface RateLimitBinding {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
 export interface Bindings {
   DATABASE_URL: string;
+  PUBLIC_LOOKUP_LIMITER?: RateLimitBinding;
+  RECEIPT_UPLOAD_LIMITER?: RateLimitBinding;
   JWT_SECRET: string;
   IMGBB_API_KEY?: string;
   OCR_API_URL?: string;

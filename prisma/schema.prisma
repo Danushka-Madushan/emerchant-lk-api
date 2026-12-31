@@ -123,6 +123,13 @@ model Payment {
   accountNumber      String
   accountHolder      String?
   buyerPhone         String?
+  buyerName          String?
+  buyerAddress       String?
+  buyerCity          String?
+  buyerPostalCode    String?
+  dispatchStatus     String              @default("NOT_DISPATCHED")
+  dispatchedAt       DateTime?
+  deliveredAt        DateTime?
   items              Json?
   stockHoldMinutes   Int                 @default(15)
   stockHoldExpiresAt DateTime?
@@ -132,6 +139,8 @@ model Payment {
   paymentLink        String
   receipts           ReceiptSubmission[]
   reservations       InventoryReservation[]
+  auditEvents        PaymentAuditEvent[]
+  riskReports        PaymentRiskReport[]
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
 
@@ -180,4 +189,34 @@ model ReceiptSubmission {
   createdAt          DateTime  @default(now())
 
   @@index([paymentId, createdAt(sort: Desc)])
+}
+
+model PaymentRiskReport {
+  id        String   @id @default(cuid())
+  paymentId String
+  payment   Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  category  String
+  details   String?
+  status    String   @default("OPEN")
+  reviewedBy String?
+  reviewedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([status, createdAt(sort: Desc)])
+  @@index([paymentId, createdAt(sort: Desc)])
+}
+
+model PaymentAuditEvent {
+  id          String        @id @default(cuid())
+  paymentId   String
+  payment     Payment       @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  actorUserId String?
+  event       String
+  fromStatus  PaymentStatus?
+  toStatus    PaymentStatus?
+  metadata    Json?
+  createdAt   DateTime      @default(now())
+
+  @@index([paymentId, createdAt(sort: Desc)])
+  @@index([event, createdAt(sort: Desc)])
 }

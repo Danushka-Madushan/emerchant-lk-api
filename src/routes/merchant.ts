@@ -1,7 +1,7 @@
 import { PaymentStatus, Prisma } from "@prisma/client";
 import { Hono } from "hono";
 import { randomHex } from "../lib/auth";
-import { buildPaymentLink, sanitizeItems, serializePayment } from "../lib/payments";
+import { buildPaymentLink, normalizePhoneDigits, sanitizeItems, serializePayment, validateDispatchTransition, type DispatchState } from "../lib/payments";
 import { requireAuth } from "../middleware/auth";
 import type { AppEnv } from "../types";
 
@@ -37,6 +37,27 @@ merchantRoutes.get("/payments", async (c) => {
   return c.json({ payments: payments.map(serializePayment), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } });
 });
 
+merchantRoutes.get("/payments/:paymentId/audit", async (c) => {
+  const user = c.get("authUser")!;
+  const paymentId = c.req.param("paymentId").trim();
+  const prisma = c.get("prisma");
+  const payment = await prisma.payment.findFirst({
+    where: {
+      OR: [{ id: paymentId }, { orderId: paymentId }],
+      ...(user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" }),
+    },
+    select: { id: true },
+  });
+  if (!payment) return c.json({ error: "Payment was not found." }, 404);
+  const events = await prisma.paymentAuditEvent.findMany({
+    where: { paymentId: payment.id },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+    select: { id: true, actorUserId: true, event: true, fromStatus: true, toStatus: true, metadata: true, createdAt: true },
+  });
+  return c.json({ paymentId: payment.id, events });
+});
+
 merchantRoutes.get("/analytics", async (c) => {
   const user = c.get("authUser")!;
   const prisma = c.get("prisma");
@@ -53,6 +74,47 @@ merchantRoutes.get("/analytics", async (c) => {
   ]);
   const revenue30d = recent.reduce((sum, payment) => sum + Number(payment.amount), 0);
   return c.json({ analytics: { totalPayments: total, verifiedPayments: verified, processingPayments: processing, rejectedPayments: rejected, pendingPayments: pending, conversionRate: total ? Number((verified / total * 100).toFixed(2)) : 0, revenue30d: revenue30d.toFixed(2), revenueCurrency: "LKR", periodDays: 30 } });
+});
+
+merchantRoutes.get("/analytics/daily", async (c) => {
+  const user = c.get("authUser")!;
+  const prisma = c.get("prisma");
+  const where = user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" };
+  const daysRaw = Number(c.req.query("days") ?? 30);
+  const days = Number.isSafeInteger(daysRaw) ? Math.max(7, Math.min(90, daysRaw)) : 30;
+  const start = new Date();
+  start.setUTCHours(0, 0, 0, 0);
+  start.setUTCDate(start.getUTCDate() - (days - 1));
+  const payments = await prisma.payment.findMany({
+    where: { ...where, createdAt: { gte: start } },
+    select: { amount: true, status: true, createdAt: true, updatedAt: true },
+    orderBy: { createdAt: "asc" },
+    take: 10000,
+  });
+  const series = new Map<string, { linksCreated: number; verifiedCount: number; verifiedRevenue: number; pendingCount: number }>();
+  for (let offset = 0; offset < days; offset++) {
+    const date = new Date(start);
+    date.setUTCDate(start.getUTCDate() + offset);
+    series.set(date.toISOString().slice(0, 10), { linksCreated: 0, verifiedCount: 0, verifiedRevenue: 0, pendingCount: 0 });
+  }
+  for (const payment of payments) {
+    const created = series.get(payment.createdAt.toISOString().slice(0, 10));
+    if (created) {
+      created.linksCreated++;
+      if (payment.status === "PENDING" || payment.status === "PROCESSING") created.pendingCount++;
+    }
+    if (payment.status === "VERIFIED") {
+      const verifiedDay = series.get(payment.updatedAt.toISOString().slice(0, 10));
+      if (verifiedDay) {
+        verifiedDay.verifiedCount++;
+        verifiedDay.verifiedRevenue += Number(payment.amount);
+      }
+    }
+  }
+  return c.json({ days, currency: "LKR", series: [...series.entries()].map(([date, values]) => ({
+    date, ...values, verifiedRevenue: values.verifiedRevenue.toFixed(2),
+    conversionRate: values.linksCreated ? Number((values.verifiedCount / values.linksCreated * 100).toFixed(2)) : 0,
+  })) });
 });
 
 merchantRoutes.post("/payments", async (c) => {
@@ -92,6 +154,10 @@ merchantRoutes.post("/payments", async (c) => {
     typeof body.courierName === "string" && body.courierName.trim()
       ? body.courierName.trim()
       : "Local Express";
+  const buyerName = typeof body.buyerName === "string" && body.buyerName.trim() ? body.buyerName.trim() : null;
+  const buyerAddress = typeof body.buyerAddress === "string" && body.buyerAddress.trim() ? body.buyerAddress.trim() : null;
+  const buyerCity = typeof body.buyerCity === "string" && body.buyerCity.trim() ? body.buyerCity.trim() : null;
+  const buyerPostalCode = typeof body.buyerPostalCode === "string" && body.buyerPostalCode.trim() ? body.buyerPostalCode.trim() : null;
   const currency = typeof body.currency === "string" && body.currency.trim()
     ? body.currency.trim().toUpperCase()
     : "LKR";
@@ -114,8 +180,23 @@ merchantRoutes.post("/payments", async (c) => {
   if (!Number.isFinite(amountNum) || amountNum <= 0 || amountNum > 999_999_999) {
     return c.json({ error: "Amount must be a positive number." }, 400);
   }
-  if (!bankName || !accountNumber) {
-    return c.json({ error: "Bank name and account number are required." }, 400);
+  if (!bankName || bankName.length > 80 || !accountNumber || accountNumber.length > 40) {
+    return c.json({ error: "Bank name (1–80 chars) and account number (1–40 chars) are required." }, 400);
+  }
+  if (!/^[A-Za-z0-9 -]{4,40}$/.test(accountNumber)) {
+    return c.json({ error: "Account number contains unsupported characters or is too short." }, 400);
+  }
+  if (merchantName.length > 80 || (accountHolder !== null && accountHolder.length > 80) || courierName.length > 80) {
+    return c.json({ error: "Merchant, account holder, and courier names must be at most 80 characters." }, 400);
+  }
+  if (buyerPhone !== null && (!/^[+()0-9 -]{7,24}$/.test(buyerPhone) || normalizePhoneDigits(buyerPhone).length < 7)) {
+    return c.json({ error: "Buyer phone must be a valid phone-like number (7–24 characters)." }, 400);
+  }
+  if ((buyerName !== null && buyerName.length > 120) || (buyerAddress !== null && buyerAddress.length > 240) || (buyerCity !== null && buyerCity.length > 100) || (buyerPostalCode !== null && buyerPostalCode.length > 20)) {
+    return c.json({ error: "Buyer shipping fields exceed their maximum length." }, 400);
+  }
+  if (buyerAddress !== null && (!buyerName || !buyerCity)) {
+    return c.json({ error: "Shipping address requires buyerName and buyerCity." }, 400);
   }
 
   const holdRaw = Number(body.stockHoldMinutes ?? 15);
@@ -129,6 +210,10 @@ merchantRoutes.post("/payments", async (c) => {
   }
   const items = sanitizeItems(body.items);
   if (items.length !== body.items.length) return c.json({ error: "Each item needs a name, valid quantity, and valid unit price." }, 400);
+  const skuLines = items.filter((item) => item.sku).length;
+  if (skuLines > 0 && skuLines !== items.length) {
+    return c.json({ error: "For inventory-managed orders, every line item must include its inventory SKU. Remove SKUs from all lines for a legacy non-stock order." }, 400);
+  }
   const paymentId = `pay_${randomHex(6)}`;
   const paymentLink = buildPaymentLink(c.env.RECEIPT_PORTAL_URL ?? "", paymentId);
 
@@ -147,12 +232,26 @@ merchantRoutes.post("/payments", async (c) => {
           accountNumber: accountNumber.slice(0, 40),
           accountHolder: accountHolder ? accountHolder.slice(0, 80) : null,
           buyerPhone: buyerPhone ? buyerPhone.slice(0, 32) : null,
+          buyerName: buyerName ? buyerName.slice(0, 120) : null,
+          buyerAddress: buyerAddress ? buyerAddress.slice(0, 240) : null,
+          buyerCity: buyerCity ? buyerCity.slice(0, 100) : null,
+          buyerPostalCode: buyerPostalCode ? buyerPostalCode.slice(0, 20) : null,
           items: items.length > 0 ? (items as unknown as Prisma.InputJsonValue) : undefined,
           stockHoldMinutes,
           stockHoldExpiresAt,
           courierName: courierName.slice(0, 80),
           status: "PENDING",
           paymentLink,
+        },
+      });
+      await tx.paymentAuditEvent.create({
+        data: {
+          paymentId: payment.id,
+          actorUserId: user.id,
+          event: "CHECKOUT_CREATED",
+          fromStatus: null,
+          toStatus: "PENDING",
+          metadata: { orderId, amount: amountNum.toFixed(2), currency, itemCount: items.length },
         },
       });
       const quantities = new Map<string, number>();
@@ -164,6 +263,9 @@ merchantRoutes.post("/payments", async (c) => {
         const reserved = await tx.inventoryItem.updateMany({ where: { id: inventory.id, stockQuantity: { gte: quantity }, isActive: true }, data: { stockQuantity: { decrement: quantity } } });
         if (reserved.count !== 1) throw new Error(`INSUFFICIENT_STOCK:${sku}`);
         await tx.inventoryReservation.create({ data: { paymentId: payment.id, inventoryItemId: inventory.id, quantity, status: "HELD" } });
+        await tx.paymentAuditEvent.create({
+          data: { paymentId: payment.id, actorUserId: user.id, event: "INVENTORY_STOCK_RESERVED", metadata: { sku, quantity, inventoryItemId: inventory.id } },
+        });
       }
       return tx.payment.findUniqueOrThrow({ where: { id: payment.id }, include: { receipts: true } });
     });
@@ -267,6 +369,16 @@ merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
       where: { id: latestReceipt.id },
       data: { verdict, verdictAt: new Date() },
     });
+    await tx.paymentAuditEvent.create({
+      data: {
+        paymentId: payment.id,
+        actorUserId: user.id,
+        event: verdict === "approved" ? "MERCHANT_VERIFIED_PAYMENT" : "MERCHANT_REJECTED_PAYMENT",
+        fromStatus: "PROCESSING",
+        toStatus: nextStatus,
+        metadata: { receiptId: latestReceipt.id, verdict, courierUpdated: courierName !== undefined || trackingNumber !== undefined },
+      },
+    });
 
     const heldReservations = await tx.inventoryReservation.findMany({ where: { paymentId: payment.id, status: "HELD" } });
     for (const reservation of heldReservations) {
@@ -274,9 +386,13 @@ merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
         const released = await tx.inventoryReservation.updateMany({ where: { id: reservation.id, status: "HELD" }, data: { status: "RELEASED", releasedAt: new Date() } });
         if (released.count === 1) {
           await tx.inventoryItem.update({ where: { id: reservation.inventoryItemId }, data: { stockQuantity: { increment: reservation.quantity } } });
+          await tx.paymentAuditEvent.create({ data: { paymentId: payment.id, actorUserId: user.id, event: "INVENTORY_STOCK_RELEASED", metadata: { inventoryItemId: reservation.inventoryItemId, quantity: reservation.quantity, reason: "MERCHANT_REJECTION" } } });
         }
       } else {
-        await tx.inventoryReservation.updateMany({ where: { id: reservation.id, status: "HELD" }, data: { status: "COMMITTED" } });
+        const committed = await tx.inventoryReservation.updateMany({ where: { id: reservation.id, status: "HELD" }, data: { status: "COMMITTED" } });
+        if (committed.count === 1) {
+          await tx.paymentAuditEvent.create({ data: { paymentId: payment.id, actorUserId: user.id, event: "INVENTORY_STOCK_COMMITTED", metadata: { inventoryItemId: reservation.inventoryItemId, quantity: reservation.quantity } } });
+        }
       }
     }
 
@@ -314,7 +430,16 @@ merchantRoutes.get("/payments/recoverable", async (c) => {
     take: 100,
     include: { receipts: true },
   });
-  return c.json({ payments: payments.map(serializePayment), count: payments.length, cutoff: cutoff.toISOString() });
+  const recoveryPayments = payments.map((payment) => {
+    const message = `Hi! Your ${payment.merchantName} payment link for order ${payment.orderId} (LKR ${payment.amount.toFixed(2)}) is still awaiting payment. Please complete the transfer and upload your receipt here: ${payment.paymentLink}`;
+    const phone = normalizePhoneDigits(payment.buyerPhone);
+    return {
+      ...serializePayment(payment),
+      recoveryMessage: message,
+      whatsappUrl: phone.length >= 7 ? `https://wa.me/${phone}?text=${encodeURIComponent(message)}` : null,
+    };
+  });
+  return c.json({ payments: recoveryPayments, count: payments.length, cutoff: cutoff.toISOString(), notificationMode: "draft_only" });
 });
 
 merchantRoutes.get("/inventory", async (c) => {
@@ -429,6 +554,57 @@ merchantRoutes.delete("/inventory/:id", async (c) => {
   return c.json({ deleted: true });
 });
 
+merchantRoutes.patch("/payments/:paymentId/dispatch", async (c) => {
+  const user = c.get("authUser")!;
+  const id = c.req.param("paymentId").trim();
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (!body) return c.json({ error: "Invalid JSON payload." }, 400);
+  const nextDispatch = body.status === "DISPATCHED" || body.status === "DELIVERED" ? body.status : null;
+  if (!nextDispatch) return c.json({ error: 'status must be "DISPATCHED" or "DELIVERED".' }, 400);
+  const courierName = typeof body.courierName === "string" ? body.courierName.trim().slice(0, 80) : undefined;
+  const trackingNumber = typeof body.trackingNumber === "string" ? body.trackingNumber.trim().slice(0, 80) : undefined;
+  const prisma = c.get("prisma");
+  const payment = await prisma.payment.findFirst({
+    where: { OR: [{ id }, { orderId: id }], ...(user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" }) },
+  });
+  if (!payment) return c.json({ error: "Payment not found." }, 404);
+  const transitionError = validateDispatchTransition(payment.status, payment.dispatchStatus as DispatchState, nextDispatch);
+  if (transitionError) return c.json({ error: transitionError }, 409);
+  if (nextDispatch === payment.dispatchStatus) return c.json({ payment: serializePayment({ ...payment, receipts: [] }), unchanged: true });
+  const now = new Date();
+  let updated;
+  try {
+    updated = await prisma.$transaction(async (tx) => {
+      const claim = await tx.payment.updateMany({
+        where: { id: payment.id, status: "VERIFIED", dispatchStatus: payment.dispatchStatus },
+        data: {
+          dispatchStatus: nextDispatch,
+          ...(nextDispatch === "DISPATCHED" ? { dispatchedAt: now } : { deliveredAt: now }),
+          ...(courierName ? { courierName } : {}),
+          ...(trackingNumber ? { trackingNumber } : {}),
+        },
+      });
+      if (claim.count !== 1) throw new Error("DISPATCH_STATE_RACE");
+      const result = await tx.payment.findUniqueOrThrow({ where: { id: payment.id } });
+      await tx.paymentAuditEvent.create({
+        data: {
+          paymentId: payment.id,
+          actorUserId: user.id,
+          event: nextDispatch === "DISPATCHED" ? "ORDER_DISPATCHED" : "ORDER_DELIVERED",
+          metadata: { courierName: courierName ?? payment.courierName, trackingNumber: trackingNumber ?? payment.trackingNumber },
+        },
+      });
+      return result;
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === "DISPATCH_STATE_RACE") {
+      return c.json({ error: "Dispatch status changed concurrently. Refresh the order before retrying." }, 409);
+    }
+    throw error;
+  }
+  return c.json({ payment: serializePayment({ ...updated, receipts: [] }) });
+});
+
 merchantRoutes.patch("/payments/:paymentId/tracking", async (c) => {
   const user = c.get("authUser")!;
   const id = c.req.param("paymentId").trim();
@@ -443,8 +619,66 @@ merchantRoutes.patch("/payments/:paymentId/tracking", async (c) => {
   });
   if (!payment) return c.json({ error: "Payment not found." }, 404);
   if (payment.status !== "VERIFIED") return c.json({ error: "Tracking can only be added after payment verification." }, 409);
-  const updated = await prisma.payment.update({ where: { id: payment.id }, data: { courierName, trackingNumber } });
+  const updated = await prisma.$transaction(async (tx) => {
+    const result = await tx.payment.update({ where: { id: payment.id }, data: { courierName, trackingNumber } });
+    await tx.paymentAuditEvent.create({
+      data: { paymentId: payment.id, actorUserId: user.id, event: "TRACKING_UPDATED", metadata: { courierName, trackingNumber } },
+    });
+    return result;
+  });
   return c.json({ payment: serializePayment({ ...updated, receipts: [] }) });
+});
+
+merchantRoutes.get("/fulfillment/koombiyo.csv", async (c) => {
+  const user = c.get("authUser")!;
+  const prisma = c.get("prisma");
+  const payments = await prisma.payment.findMany({
+    where: {
+      status: "VERIFIED", buyerName: { not: null }, buyerPhone: { not: null }, buyerAddress: { not: null }, buyerCity: { not: null },
+      ...(user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" }),
+    },
+    orderBy: { createdAt: "asc" }, take: 1000,
+  });
+  const columns = ["Customer Name", "Phone Number", "Delivery Address", "City", "Postal Code", "Order Number", "Order Description", "Cash on Delivery Amount", "Product Value", "Notes"];
+  const csvCell = (value: unknown) => {
+    let text = typeof value === "string" ? value : value == null ? "" : JSON.stringify(value);
+    if (/^[=+@\\-\\t\\r]/.test(text)) text = `'${text}`;
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+  const rows = payments.map((p) => [
+    p.buyerName, p.buyerPhone, p.buyerAddress, p.buyerCity, p.buyerPostalCode, p.orderId,
+    p.items, "0.00", p.amount.toFixed(2), "Prepaid bank transfer verified by merchant",
+  ]);
+  const csv = [columns, ...rows].map((row) => row.map(csvCell).join(",")).join("\\r\\n");
+  return c.body(csv, 200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="emerchantlk-koombiyo-manifest.csv"', "Cache-Control": "no-store" });
+});
+
+merchantRoutes.get("/fulfillment/labels.html", async (c) => {
+  const user = c.get("authUser")!;
+  const prisma = c.get("prisma");
+  const payments = await prisma.payment.findMany({
+    where: {
+      status: "VERIFIED",
+      buyerAddress: { not: null },
+      ...(user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" }),
+    },
+    orderBy: { createdAt: "asc" },
+    take: 500,
+  });
+  const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>\"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\\\"": "&quot;", "'": "&#39;" }[char] ?? char));
+  const labels = payments.map((payment) => {
+    const itemSummary = Array.isArray(payment.items)
+      ? payment.items.map((raw) => {
+          if (typeof raw !== "object" || raw === null) return "";
+          const item = raw as Record<string, unknown>;
+          return `${String(item.name ?? "Item").slice(0, 120)} × ${Math.max(1, Number(item.quantity) || 1)}`;
+        }).filter(Boolean).join(", ")
+      : "";
+    const address = [payment.buyerAddress, payment.buyerCity, payment.buyerPostalCode].filter(Boolean).join(", ");
+    return `<section class="label"><header><strong>${escapeHtml(payment.merchantName)}</strong><span>ORDER ${escapeHtml(payment.orderId)}</span></header><h2>${escapeHtml(payment.buyerName ?? "Customer")}</h2><p class="address">${escapeHtml(address)}</p><p class="phone">${escapeHtml(payment.buyerPhone ?? "")}</p><hr><p><b>Items:</b> ${escapeHtml(itemSummary)}</p><p><b>Courier:</b> ${escapeHtml(payment.courierName ?? "")}</p><p><b>Tracking:</b> ${escapeHtml(payment.trackingNumber ?? "")}</p></section>`;
+  }).join("\n");
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>eMerchantLK Shipping Labels</title><style>@page{size:A4;margin:12mm}body{font-family:Arial,sans-serif;margin:0}.label{height:125mm;box-sizing:border-box;border:1px solid #222;padding:12mm;margin-bottom:8mm;page-break-inside:avoid}.label header{display:flex;justify-content:space-between;border-bottom:2px solid #222;padding-bottom:8px}.label h2{font-size:24pt}.address{font-size:18pt;line-height:1.5}.phone{font-size:15pt}.label p{font-size:12pt}@media print{.label{break-inside:avoid}.label:nth-child(2n){page-break-after:always}}</style></head><body>${labels}<script>window.addEventListener('load',()=>window.print())</script></body></html>`;
+  return c.body(html, 200, { "Content-Type": "text/html; charset=utf-8", "Content-Disposition": 'inline; filename="emerchantlk-shipping-labels.html"', "Cache-Control": "no-store" });
 });
 
 merchantRoutes.get("/fulfillment/export.csv", async (c) => {
@@ -454,13 +688,13 @@ merchantRoutes.get("/fulfillment/export.csv", async (c) => {
     where: { status: "VERIFIED", ...(user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" }) },
     orderBy: { updatedAt: "asc" }, take: 1000,
   });
-  const columns = ["orderId", "merchantName", "amount", "currency", "buyerPhone", "courierName", "trackingNumber", "verifiedAt", "items"];
+  const columns = ["orderId", "merchantName", "amount", "currency", "buyerName", "buyerPhone", "buyerAddress", "buyerCity", "buyerPostalCode", "courierName", "trackingNumber", "dispatchStatus", "dispatchedAt", "deliveredAt", "verifiedAt", "items"];
   const csvCell = (value: unknown) => {
     let text = typeof value === "string" ? value : value == null ? "" : JSON.stringify(value);
     if (/^[=+@\\-\\t\\r]/.test(text)) text = `'${text}`;
     return `"${text.replace(/"/g, '""')}"`;
   };
-  const rows = payments.map((p) => [p.orderId, p.merchantName, p.amount.toFixed(2), p.currency, p.buyerPhone, p.courierName, p.trackingNumber, p.updatedAt.toISOString(), p.items]);
+  const rows = payments.map((p) => [p.orderId, p.merchantName, p.amount.toFixed(2), p.currency, p.buyerName, p.buyerPhone, p.buyerAddress, p.buyerCity, p.buyerPostalCode, p.courierName, p.trackingNumber, p.dispatchStatus, p.dispatchedAt?.toISOString(), p.deliveredAt?.toISOString(), p.updatedAt.toISOString(), p.items]);
   const csv = [columns, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
   return c.body(csv, 200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="emerchantlk-fulfillment.csv"', "Cache-Control": "no-store" });
 });

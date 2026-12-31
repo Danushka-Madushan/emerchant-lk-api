@@ -49,6 +49,13 @@ export interface PaymentDTO {
   accountNumber: string;
   accountHolder: string | null;
   buyerPhone: string | null;
+  buyerName: string | null;
+  buyerAddress: string | null;
+  buyerCity: string | null;
+  buyerPostalCode: string | null;
+  dispatchStatus: string;
+  dispatchedAt: string | null;
+  deliveredAt: string | null;
   items: OrderItemDTO[];
   stockHoldMinutes: number;
   stockHoldExpiresAt: string | null;
@@ -65,6 +72,17 @@ export interface PaymentDTO {
 export type PaymentWithReceipts = Payment & {
   receipts: ReceiptSubmission[];
 };
+
+export interface RateLimitAdapter {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+/** Keeps public-route limiter decisions testable while allowing local dev without Cloudflare bindings. */
+export async function isRateLimitAllowed(limiter: RateLimitAdapter | undefined, key: string): Promise<boolean> {
+  if (!limiter) return true;
+  const result = await limiter.limit({ key });
+  return result.success;
+}
 
 export function buildPaymentLink(portalBaseUrl: string, paymentId: string): string {
   const base = (portalBaseUrl || "http://localhost:5173").replace(/\/+$/, "");
@@ -144,6 +162,48 @@ export function serializeReceipt(r: ReceiptSubmission): ReceiptSubmissionDTO {
   };
 }
 
+export type DispatchState = "NOT_DISPATCHED" | "DISPATCHED" | "DELIVERED";
+
+export function validateDispatchTransition(paymentStatus: string, current: DispatchState, next: DispatchState): string | null {
+  if (paymentStatus !== "VERIFIED") return "Fulfillment can only start after payment verification.";
+  if (current === next) return null;
+  if (current === "DELIVERED") return "Delivered orders cannot transition back to an earlier dispatch state.";
+  if (next === "DELIVERED" && current !== "DISPATCHED") return "Mark the order DISPATCHED before marking it DELIVERED.";
+  if (next === "NOT_DISPATCHED") return "Dispatch status cannot be reset once fulfillment begins.";
+  return null;
+}
+
+export function normalizeBankReference(value: string): string {
+  return value.trim().replace(/\s+/g, "").toUpperCase();
+}
+
+export function isBeneficiaryAccountMismatch(extracted: string | null | undefined, expected: string): boolean {
+  const normalizedExtracted = extracted?.replace(/[\s-]/g, "").toUpperCase() ?? "";
+  const normalizedExpected = expected.replace(/[\s-]/g, "").toUpperCase();
+  return normalizedExtracted.length >= 6 && normalizedExtracted !== normalizedExpected;
+}
+
+export function normalizePhoneDigits(value: string | null | undefined): string {
+  return value?.replace(/\D/g, "") ?? "";
+}
+
+export const RISK_REPORT_CATEGORIES = ["PAYMENT_SUSPECTED_FRAUD", "MERCHANT_CONCERN", "DELIVERY_ISSUE", "OTHER"] as const;
+export type RiskReportCategory = typeof RISK_REPORT_CATEGORIES[number];
+
+export function normalizeRiskReportInput(category: unknown, details: unknown): { category: RiskReportCategory; details: string | null } | null {
+  if (typeof category !== "string" || !RISK_REPORT_CATEGORIES.includes(category as RiskReportCategory)) return null;
+  return { category: category as RiskReportCategory, details: typeof details === "string" && details.trim() ? details.trim().slice(0, 500) : null };
+}
+
+export function calculateMerchantRiskProfile(totalPayments: number, verifiedPayments: number, rejectedPayments: number, openReports: number) {
+  if (totalPayments <= 0) return { score: null, level: "INSUFFICIENT_DATA", totalPayments, verifiedPayments, rejectedPayments, openReports, rejectionPenalty: 0, reportPenalty: 0 };
+  const rejectionPenalty = Math.min(30, Math.round(Math.max(0, rejectedPayments) / totalPayments * 30));
+  const reportPenalty = Math.min(40, Math.max(0, openReports) * 10);
+  const score = Math.max(0, 100 - rejectionPenalty - reportPenalty);
+  const level = score >= 80 ? "LOW" : score >= 50 ? "REVIEW" : "HIGH";
+  return { score, level, totalPayments, verifiedPayments, rejectedPayments, openReports, rejectionPenalty, reportPenalty };
+}
+
 export function serializePayment(p: PaymentWithReceipts): PaymentDTO {
   const receipts = p.receipts.map(serializeReceipt);
   return {
@@ -157,6 +217,13 @@ export function serializePayment(p: PaymentWithReceipts): PaymentDTO {
     accountNumber: p.accountNumber,
     accountHolder: p.accountHolder,
     buyerPhone: p.buyerPhone,
+    buyerName: p.buyerName,
+    buyerAddress: p.buyerAddress,
+    buyerCity: p.buyerCity,
+    buyerPostalCode: p.buyerPostalCode,
+    dispatchStatus: p.dispatchStatus,
+    dispatchedAt: p.dispatchedAt ? p.dispatchedAt.toISOString() : null,
+    deliveredAt: p.deliveredAt ? p.deliveredAt.toISOString() : null,
     items: parseOrderItems(p.items),
     stockHoldMinutes: p.stockHoldMinutes,
     stockHoldExpiresAt: p.stockHoldExpiresAt ? p.stockHoldExpiresAt.toISOString() : null,

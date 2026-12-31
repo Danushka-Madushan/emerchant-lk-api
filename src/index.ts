@@ -82,11 +82,21 @@ export default {
             data: { status: "REJECTED" },
           });
           if (expired.count !== 1) continue;
+          await tx.paymentAuditEvent.create({
+            data: {
+              paymentId: payment.id,
+              event: "PAYMENT_LINK_EXPIRED",
+              fromStatus: "PENDING",
+              toStatus: "REJECTED",
+              metadata: { reason: "receipt_not_submitted_before_stock_hold_expiry" },
+            },
+          });
           const held = await tx.inventoryReservation.findMany({ where: { paymentId: payment.id, status: "HELD" } });
           for (const reservation of held) {
             const released = await tx.inventoryReservation.updateMany({ where: { id: reservation.id, status: "HELD" }, data: { status: "RELEASED", releasedAt: now } });
             if (released.count === 1) {
               await tx.inventoryItem.update({ where: { id: reservation.inventoryItemId }, data: { stockQuantity: { increment: reservation.quantity } } });
+              await tx.paymentAuditEvent.create({ data: { paymentId: payment.id, event: "INVENTORY_STOCK_RELEASED", metadata: { inventoryItemId: reservation.inventoryItemId, quantity: reservation.quantity, reason: "PAYMENT_LINK_EXPIRY" } } });
             }
           }
 

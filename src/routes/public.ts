@@ -1,7 +1,8 @@
 import type { Prisma } from "@prisma/client";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { uploadImageToImgbb } from "../lib/imgbb";
-import { serializePayment } from "../lib/payments";
+import { verifyReceiptWithOcr } from "../lib/ocr";
+import { isBeneficiaryAccountMismatch, isRateLimitAllowed, normalizeBankReference, normalizeRiskReportInput, serializePayment } from "../lib/payments";
 import type { AppEnv } from "../types";
 
 export const publicRoutes = new Hono<AppEnv>();
@@ -13,6 +14,15 @@ const ALLOWED_IMAGE_TYPES = new Set([
   "image/png",
   "image/webp",
 ]);
+
+async function enforcePublicRateLimit(
+  c: Context<AppEnv>,
+  binding: "PUBLIC_LOOKUP_LIMITER" | "RECEIPT_UPLOAD_LIMITER",
+): Promise<boolean> {
+  const limiter = c.env[binding];
+  const clientIp = c.req.header("CF-Connecting-IP") ?? "unknown";
+  return isRateLimitAllowed(limiter, clientIp); // Local/test environments may not configure Cloudflare bindings.
+}
 
 interface OcrFieldValue {
   value?: unknown;
@@ -40,14 +50,30 @@ interface OcrPayloadShape {
   signals?: unknown;
 }
 
-function asStringOrNull(val: unknown): string | null {
-  if (typeof val === "string" && val.trim()) return val.trim();
-  if (typeof val === "number" && Number.isFinite(val)) return String(val);
+function asStringOrNull(val: unknown, maxLength = 200): string | null {
+  if (typeof val === "string" && val.trim()) return val.trim().slice(0, maxLength);
+  if (typeof val === "number" && Number.isFinite(val)) return String(val).slice(0, maxLength);
   return null;
+}
+
+function normalizeOcrSignals(raw: unknown): Array<{ code: string; weight: number; detail: string }> {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 25).flatMap((entry) => {
+    if (typeof entry !== "object" || entry === null) return [];
+    const signal = entry as Record<string, unknown>;
+    const code = typeof signal.code === "string" ? signal.code.trim().toUpperCase().slice(0, 60) : "";
+    const detail = typeof signal.detail === "string" ? signal.detail.trim().slice(0, 240) : "";
+    const weightRaw = typeof signal.weight === "number" && Number.isFinite(signal.weight) ? signal.weight : 0;
+    if (!code) return [];
+    return [{ code, weight: Math.max(0, Math.min(100, weightRaw)), detail }];
+  });
 }
 
 publicRoutes.get("/payments/:paymentId", async (c) => {
   const trimmed = c.req.param("paymentId").trim();
+  if (!await enforcePublicRateLimit(c, "PUBLIC_LOOKUP_LIMITER")) {
+    return c.json({ error: "Too many payment lookups. Please wait and try again." }, 429, { "Retry-After": "60" });
+  }
   if (!trimmed) {
     return c.json({ error: "Payment ID is required." }, 400);
   }
@@ -63,12 +89,21 @@ publicRoutes.get("/payments/:paymentId", async (c) => {
   }
 
   const safePayment = serializePayment(payment);
+  const buyerStatus =
+    payment.status === "PENDING" ? "INVOICE_READY" :
+    payment.status === "PROCESSING" ? "RECEIPT_PROCESSING" :
+    payment.status === "REJECTED" ? "PAYMENT_REJECTED" :
+    payment.dispatchStatus === "DELIVERED" ? "DELIVERED" : payment.dispatchStatus === "DISPATCHED" ? "DISPATCHED" : "PAYMENT_VERIFIED";
   return c.json({ payment: {
     id: safePayment.id, orderId: safePayment.orderId, merchantName: safePayment.merchantName,
     amount: safePayment.amount, currency: safePayment.currency, bankName: safePayment.bankName,
     accountNumber: safePayment.accountNumber, accountHolder: safePayment.accountHolder,
-    items: safePayment.items, status: safePayment.status, paymentLink: safePayment.paymentLink,
-    courierName: safePayment.courierName, trackingNumber: safePayment.trackingNumber,
+    items: safePayment.items, status: safePayment.status, buyerStatus, paymentLink: safePayment.paymentLink,
+    courierName: safePayment.status === "VERIFIED" ? safePayment.courierName : null,
+    trackingNumber: safePayment.status === "VERIFIED" ? safePayment.trackingNumber : null,
+    dispatchStatus: safePayment.status === "VERIFIED" ? payment.dispatchStatus : null,
+    dispatchedAt: safePayment.status === "VERIFIED" ? payment.dispatchedAt : null,
+    deliveredAt: safePayment.status === "VERIFIED" ? payment.deliveredAt : null,
     createdAt: safePayment.createdAt, updatedAt: safePayment.updatedAt,
     latestReceipt: safePayment.latestReceipt ? {
       id: safePayment.latestReceipt.id, riskScore: safePayment.latestReceipt.riskScore,
@@ -81,8 +116,33 @@ publicRoutes.get("/payments/:paymentId", async (c) => {
   } });
 });
 
+publicRoutes.post("/payments/:paymentId/report", async (c) => {
+  const paymentId = c.req.param("paymentId").trim();
+  if (!await enforcePublicRateLimit(c, "PUBLIC_LOOKUP_LIMITER")) {
+    return c.json({ error: "Too many reports. Please wait and try again." }, 429, { "Retry-After": "60" });
+  }
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  const normalizedReport = normalizeRiskReportInput(body?.category, body?.details);
+  if (!body || !normalizedReport) return c.json({ error: "A valid report category is required." }, 400);
+  const { category, details } = normalizedReport;
+  const prisma = c.get("prisma");
+  const payment = await prisma.payment.findFirst({ where: { OR: [{ id: paymentId }, { orderId: paymentId }] }, select: { id: true, status: true } });
+  if (!payment) return c.json({ error: "Payment not found." }, 404);
+  const report = await prisma.$transaction(async (tx) => {
+    const created = await tx.paymentRiskReport.create({ data: { paymentId: payment.id, category, details } });
+    await tx.paymentAuditEvent.create({
+      data: { paymentId: payment.id, event: "BUYER_RISK_REPORT_SUBMITTED", metadata: { reportId: created.id, category } },
+    });
+    return created;
+  });
+  return c.json({ report: { id: report.id, category: report.category, status: report.status, createdAt: report.createdAt }, message: "Report submitted for review." }, 201);
+});
+
 publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
   const trimmedId = c.req.param("paymentId").trim();
+  if (!await enforcePublicRateLimit(c, "RECEIPT_UPLOAD_LIMITER")) {
+    return c.json({ error: "Receipt upload limit reached. Please wait before trying again." }, 429, { "Retry-After": "60" });
+  }
   let formData: FormData;
   try {
     formData = await c.req.formData();
@@ -125,7 +185,7 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
   if (!existing) {
     return c.json({ error: `Payment "${trimmedId}" was not found.` }, 404);
   }
-  if (existing.status !== "PENDING" && existing.status !== "PROCESSING") {
+  if (existing.status !== "PENDING") {
     return c.json({ error: "This payment is no longer accepting receipt uploads." }, 409);
   }
 
@@ -144,26 +204,15 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
   // OCR data is trusted only when returned by the server-side OCR service.
   // Client-supplied OCR could forge risk scores, banks, and transaction refs.
   if (c.env.OCR_API_URL) {
-    // Server-to-server OCR verification so buyers cannot tamper with OCR scores
-    const ocrForm = new FormData();
-    ocrForm.append("file", imageEntry, imageEntry.name || "receipt.png");
-    ocrForm.append("order_id", existing.orderId);
-    ocrForm.append("expected_amount", existing.amount.toFixed(2));
-    ocrForm.append("expected_account", existing.accountNumber);
-    if (existing.buyerPhone) {
-      ocrForm.append("buyer_phone", existing.buyerPhone);
-    }
-
-    const ocrBase = c.env.OCR_API_URL.replace(/\/+$/, "");
-    const ocrRes = await fetch(`${ocrBase}/verify-receipt`, {
-      method: "POST",
-      body: ocrForm,
-      signal: AbortSignal.timeout(20_000),
-    }).catch(() => null);
-
-    if (ocrRes?.ok) {
-      parsedOcr = (await ocrRes.json().catch(() => null)) as OcrPayloadShape | null;
-    }
+    const payload = await verifyReceiptWithOcr(c.env.OCR_API_URL, {
+      image: imageEntry,
+      filename: imageEntry.name || "receipt.png",
+      orderId: existing.orderId,
+      expectedAmount: existing.amount.toFixed(2),
+      expectedAccount: existing.accountNumber,
+      buyerPhone: existing.buyerPhone,
+    });
+    parsedOcr = payload as OcrPayloadShape | null;
   }
 
   const sourceFileName =
@@ -176,22 +225,16 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
       : imageEntry.type;
   const wasPdfConverted = formData.get("wasPdfConverted") === "true";
 
-  const uploaded = await uploadImageToImgbb(
-    imageEntry,
-    c.env.IMGBB_API_KEY,
-    imageEntry.name || "receipt.png"
-  );
-
   const ocrReceiptId = asStringOrNull(parsedOcr?.receipt_id);
   let riskScore =
     typeof parsedOcr?.risk?.score === "number" && Number.isFinite(parsedOcr.risk.score)
-      ? parsedOcr.risk.score
+      ? Math.max(0, Math.min(100, parsedOcr.risk.score))
       : null;
-  let riskLevel = asStringOrNull(parsedOcr?.risk?.level);
-  let recommendation = asStringOrNull(parsedOcr?.risk?.recommendation);
-  const detectedBank = asStringOrNull(parsedOcr?.bank?.name);
+  let riskLevel = asStringOrNull(parsedOcr?.risk?.level, 24);
+  let recommendation = asStringOrNull(parsedOcr?.risk?.recommendation, 120);
+  const detectedBank = asStringOrNull(parsedOcr?.bank?.name, 80);
   const extractedAmount = asStringOrNull(
-    parsedOcr?.fields?.amount?.value ?? parsedOcr?.fields?.amount?.raw
+    parsedOcr?.fields?.amount?.value ?? parsedOcr?.fields?.amount?.raw, 32
   );
   const amountDigits = extractedAmount?.replace(/[^0-9.]/g, "") ?? "";
   const extractedAmountNumber = amountDigits && /^\d+(\.\d{1,2})?$/.test(amountDigits) ? Number(amountDigits) : null;
@@ -203,18 +246,16 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
     riskScore = Math.max(riskScore ?? 0, 70);
   }
   const extractedReference = asStringOrNull(
-    parsedOcr?.fields?.reference?.value ?? parsedOcr?.fields?.reference?.raw
+    parsedOcr?.fields?.reference?.value ?? parsedOcr?.fields?.reference?.raw, 160
   );
   const extractedDatetime = asStringOrNull(
-    parsedOcr?.fields?.datetime?.value ?? parsedOcr?.fields?.datetime?.raw
+    parsedOcr?.fields?.datetime?.value ?? parsedOcr?.fields?.datetime?.raw, 80
   );
   const extractedAccount = asStringOrNull(
     parsedOcr?.fields?.beneficiary_account?.value ??
-      parsedOcr?.fields?.beneficiary_account?.raw
+      parsedOcr?.fields?.beneficiary_account?.raw, 40
   );
-  const extractedAccountNormalized = extractedAccount?.replace(/[\s-]/g, "").toUpperCase() ?? "";
-  const expectedAccountNormalized = existing.accountNumber.replace(/[\s-]/g, "").toUpperCase();
-  const accountMismatch = extractedAccountNormalized.length >= 6 && extractedAccountNormalized.length === expectedAccountNormalized.length && extractedAccountNormalized !== expectedAccountNormalized;
+  const accountMismatch = isBeneficiaryAccountMismatch(extractedAccount, existing.accountNumber);
   if (accountMismatch) {
     riskLevel = "REVIEW";
     recommendation = "manual_review_beneficiary_account_mismatch";
@@ -233,7 +274,7 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
   // OCR reference IDs are globally unique: a slip cannot be reused for another order.
   // The database unique constraint is the final protection against concurrent uploads.
   if (extractedReference) {
-    const normalizedReference = extractedReference.trim().replace(/\\s+/g, "").toUpperCase();
+    const normalizedReference = normalizeBankReference(extractedReference);
     const reusedReference = await prisma.receiptSubmission.findFirst({
       where: { extractedReference: normalizedReference, paymentId: { not: existing.id } },
       select: { id: true },
@@ -243,10 +284,22 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
     }
   }
 
+  let uploaded;
+  try {
+    uploaded = await uploadImageToImgbb(
+      imageEntry,
+      c.env.IMGBB_API_KEY,
+      imageEntry.name || "receipt.png"
+    );
+  } catch (error) {
+    console.error("Receipt image storage failed:", error instanceof Error ? error.message : "unknown error");
+    return c.json({ error: "Receipt image storage is temporarily unavailable. Your payment has not been changed; please retry." }, 502);
+  }
+
   let updated;
   try {
     updated = await prisma.$transaction(async (tx) => {
-    await tx.receiptSubmission.create({
+    const receipt = await tx.receiptSubmission.create({
       data: {
         paymentId: existing.id,
         ocrReceiptId,
@@ -266,24 +319,45 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
         extractedDatetime,
         extractedAccount,
         extractedStatus,
-        signals: (Array.isArray(parsedOcr?.signals) ? parsedOcr.signals : []).concat(
+        signals: normalizeOcrSignals(parsedOcr?.signals).concat(
           [
             ...(amountMismatch ? [{ code: "AMOUNT_MISMATCH", weight: 70, detail: `OCR amount ${extractedAmount} does not match checkout amount ${existing.amount.toFixed(2)} ${existing.currency}.` }] : []),
             ...(accountMismatch ? [{ code: "BENEFICIARY_ACCOUNT_MISMATCH", weight: 75, detail: "OCR beneficiary account differs from the account provided for this payment." }] : []),
           ]
         ) as unknown as Prisma.InputJsonValue,
         ocrPayload: parsedOcr
-          ? (parsedOcr as unknown as Prisma.InputJsonValue)
+          ? ({
+              receipt_id: asStringOrNull(parsedOcr.receipt_id, 80),
+              risk: { score: riskScore, level: riskLevel, recommendation },
+              bank: { name: detectedBank },
+              fields: {
+                amount: { value: extractedAmount },
+                reference: { value: extractedReference },
+                datetime: { value: extractedDatetime },
+                beneficiary_account: { value: extractedAccount },
+                status: extractedStatus,
+              },
+              signals: normalizeOcrSignals(parsedOcr.signals),
+            } as unknown as Prisma.InputJsonValue)
           : undefined,
         verdict: "pending",
       },
     });
 
     const statusClaim = await tx.payment.updateMany({
-      where: { id: existing.id, status: { in: ["PENDING", "PROCESSING"] } },
+      where: { id: existing.id, status: "PENDING" },
       data: { status: "PROCESSING" },
     });
     if (statusClaim.count !== 1) throw new Error("PAYMENT_STATE_CHANGED");
+    await tx.paymentAuditEvent.create({
+      data: {
+        paymentId: existing.id,
+        event: "RECEIPT_SUBMITTED",
+        fromStatus: existing.status,
+        toStatus: "PROCESSING",
+        metadata: { receiptId: receipt.id, ocrAvailable: Boolean(ocrReceiptId), riskScore },
+      },
+    });
     return tx.payment.findUniqueOrThrow({
       where: { id: existing.id },
       include: { receipts: { orderBy: { createdAt: "desc" } } },

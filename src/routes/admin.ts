@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { generateTempPassword, hashPassword } from "../lib/auth";
+import { calculateMerchantRiskProfile } from "../lib/payments";
 import { requireAuth } from "../middleware/auth";
 import type { AppEnv } from "../types";
 
@@ -255,4 +256,58 @@ adminRoutes.patch("/merchants/:id", async (c) => {
   });
 
   return c.json({ merchant: updated });
+});
+
+adminRoutes.get("/merchants/:id/risk-profile", async (c) => {
+  const merchantId = c.req.param("id");
+  const prisma = c.get("prisma");
+  const merchant = await prisma.merchant.findUnique({ where: { id: merchantId }, select: { id: true, businessName: true, status: true, createdAt: true } });
+  if (!merchant) return c.json({ error: "Merchant not found." }, 404);
+  const [totalPayments, verifiedPayments, rejectedPayments, openReports, totalReports] = await Promise.all([
+    prisma.payment.count({ where: { merchantId } }),
+    prisma.payment.count({ where: { merchantId, status: "VERIFIED" } }),
+    prisma.payment.count({ where: { merchantId, status: "REJECTED" } }),
+    prisma.paymentRiskReport.count({ where: { payment: { merchantId }, status: "OPEN" } }),
+    prisma.paymentRiskReport.count({ where: { payment: { merchantId } } }),
+  ]);
+  return c.json({
+    merchant,
+    riskProfile: {
+      ...calculateMerchantRiskProfile(totalPayments, verifiedPayments, rejectedPayments, openReports),
+      totalReports,
+      scoreMeaning: "Operational review indicator only; not a fraud finding, credit score, or automated merchant suspension decision.",
+    },
+  });
+});
+
+adminRoutes.get("/risk-reports", async (c) => {
+  const status = c.req.query("status");
+  const prisma = c.get("prisma");
+  const reports = await prisma.paymentRiskReport.findMany({
+    where: status === "OPEN" || status === "REVIEWED" || status === "DISMISSED" ? { status } : {},
+    include: { payment: { select: { id: true, orderId: true, merchantName: true, merchantId: true, amount: true, currency: true, status: true, createdAt: true } } },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+  });
+  return c.json({ reports });
+});
+
+adminRoutes.patch("/risk-reports/:id", async (c) => {
+  const admin = c.get("authUser")!;
+  const id = c.req.param("id");
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  const status = body?.status === "REVIEWED" || body?.status === "DISMISSED" ? body.status : null;
+  if (!status) return c.json({ error: 'status must be "REVIEWED" or "DISMISSED".' }, 400);
+  const prisma = c.get("prisma");
+  const report = await prisma.paymentRiskReport.findUnique({ where: { id } });
+  if (!report) return c.json({ error: "Risk report not found." }, 404);
+  if (report.status !== "OPEN") return c.json({ error: "This report has already been reviewed." }, 409);
+  const updated = await prisma.$transaction(async (tx) => {
+    const result = await tx.paymentRiskReport.update({ where: { id }, data: { status, reviewedBy: admin.id, reviewedAt: new Date() } });
+    await tx.paymentAuditEvent.create({
+      data: { paymentId: report.paymentId, actorUserId: admin.id, event: "BUYER_RISK_REPORT_REVIEWED", metadata: { reportId: id, status } },
+    });
+    return result;
+  });
+  return c.json({ report: updated });
 });
