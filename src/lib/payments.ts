@@ -80,8 +80,12 @@ export function sanitizeItems(raw: unknown): OrderItemDTO[] {
     const name = typeof obj.name === "string" ? obj.name.trim() : "";
     if (!name) continue;
     const sku = typeof obj.sku === "string" && obj.sku.trim() ? obj.sku.trim().toUpperCase().slice(0, 40) : undefined;
-    const quantity = Math.max(1, Math.min(999, Math.round(Number(obj.quantity ?? 1) || 1)));
-    const unitPrice = Math.max(0, Number(obj.unitPrice ?? 0) || 0);
+    const quantityRaw = Number(obj.quantity ?? 1);
+    const priceRaw = Number(obj.unitPrice ?? 0);
+    if (!Number.isSafeInteger(quantityRaw) || quantityRaw < 1 || quantityRaw > 999) continue;
+    if (!Number.isFinite(priceRaw) || priceRaw < 0 || priceRaw > 999_999_999) continue;
+    const quantity = quantityRaw;
+    const unitPrice = Math.round(priceRaw * 100) / 100;
     cleaned.push({ ...(sku ? { sku } : {}), name: name.slice(0, 120), quantity, unitPrice });
   }
   return cleaned.slice(0, 50);

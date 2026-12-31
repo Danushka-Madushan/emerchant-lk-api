@@ -43,30 +43,30 @@
 ## P1 — Checkout and receipt workflow acceptance checklist
 
 ### Checkout and dynamic link
-- [ ] Validate merchant, order ID, amount, currency, buyer contact and line items strictly; reject malformed values rather than silently coercing.
+- [x] Checkout validates amount type/decimal precision, LKR-only currency, order ID, 10–15 minute hold range, and strict line-item count/name/quantity/price; merchant and buyer contact fields still need length/format rules.
 - [ ] Prevent duplicate order creation safely at database boundary and return stable conflict response.
-- [ ] Generate a stable buyer link and expose invoice details without leaking merchant-only data.
+- [x] Generate buyer link; public payment lookup now emits a buyer-safe subset (security/client contract tests still needed).
 - [ ] Require SKU-backed inventory lines where reservation is expected; clearly handle legacy/non-stock items.
 - [ ] Reserve all requested quantities atomically, with merchant ownership, active item and available-stock checks.
-- [ ] Hold stock for configured 10–15 minutes; record expiry and reservation rows consistently.
+- [x] Hold stock for configured 10–15 minutes; record expiry and reservation rows consistently (scheduled release concurrency still needs integration tests).
 - [ ] Repeated requests and failures must not double-reserve or leave partial orders.
 
 ### Receipt upload and OCR
 - [x] Preserve current 10 MB cap and allowed image types; API validates MIME, extension, and JPEG/PNG/WebP signature bytes (runtime tests still needed).
-- [ ] Hash actual bytes and make duplicate detection race-safe through a unique DB constraint and clear 409 response.
+- [x] Hash actual bytes and make duplicate detection race-safe through unique DB constraints; Prisma unique-conflict errors return 409 (runtime/concurrent tests remain).
 - [x] Persist receipt submission and OCR result when available; OCR request has a 20-second timeout and fails safely to pending manual review when unavailable (retry/job queue remains future work).
-- [ ] Normalize OCR bank, transaction/reference, date and amount consistently.
-- [ ] Check reused transaction references across payments with database-enforced uniqueness and actionable duplicate signal.
-- [x] Compare parseable OCR amount with checkout amount and raise a high-risk/manual-review signal on mismatch; currency/bank/reference cross-checks and automated tests remain.
+- [x] Normalize transaction references (trim whitespace, uppercase) and parse amount; exact full-length beneficiary account mismatch adds a manual-review risk signal. Bank/date parsing normalization still needs service contract validation.
+- [x] Check reused transaction references across payments with database-enforced uniqueness and actionable duplicate signal (normalization and runtime test coverage remain).
+- [x] Compare parseable OCR amount with checkout amount and raise a high-risk/manual-review signal on mismatch; beneficiary-account mismatch also flags manual review. Currency/bank cross-checks and automated tests remain.
 - [ ] Confirm bank identification and tailored parsing are supported by the connected OCR microservice for proposal-listed banks; document any service-side gap.
-- [ ] Receipt submission moves buyer-facing status to PROCESSING and notifies/updates merchant-facing queue through existing client-compatible contract.
+- [x] Receipt submission atomically claims eligible payment state and moves it to PROCESSING; merchant queue is the existing status-filtered payment list (notification/push integration remains).
 
 ### Merchant verdict, buyer status and stock lifecycle
 - [x] Merchant verification remains authoritative; OCR alone never marks funds verified.
-- [x] Verdict endpoint only accepts payments in PROCESSING state; repeated/invalid state verdicts return 409 (concurrent transition tests remain).
+- [x] Verdict endpoint atomically claims PROCESSING state before updating verdict/reservations; repeated/concurrent verdicts return 409 or rollback (integration tests remain).
 - [x] On rejection, HELD reservation rows are conditionally transitioned to RELEASED and stock restored only when the transition succeeds.
 - [x] On verification, HELD reservations conditionally transition to COMMITTED; concurrency tests remain.
-- [ ] On expiry without receipt, release stock exactly once and set an explicit expired state or documented compatible status.
+- [x] Expiry without receipt conditionally releases HELD reservations once; current compatibility behavior maps expiry to REJECTED (distinct EXPIRED status still needs a migration/client decision).
 - [ ] Public buyer link displays invoice/upload, processing, verified/rejected, and dispatched/tracking states with buyer-safe fields.
 - [ ] Add tests for parallel checkout against scarce stock, duplicate receipt upload, reused reference, repeated verdict, expiry racing with upload/verdict, and tenant/public data access.
 

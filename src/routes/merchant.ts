@@ -92,12 +92,18 @@ merchantRoutes.post("/payments", async (c) => {
     typeof body.courierName === "string" && body.courierName.trim()
       ? body.courierName.trim()
       : "Local Express";
-  const currency =
-    typeof body.currency === "string" && body.currency.trim()
-      ? body.currency.trim().toUpperCase().slice(0, 8)
-      : "LKR";
+  const currency = typeof body.currency === "string" && body.currency.trim()
+    ? body.currency.trim().toUpperCase()
+    : "LKR";
 
   const amountNum = Number(body.amount);
+  if (currency !== "LKR") return c.json({ error: "Only LKR payments are currently supported." }, 400);
+  if (typeof body.amount !== "number" && typeof body.amount !== "string") {
+    return c.json({ error: "Amount must be a number or decimal string." }, 400);
+  }
+  if (typeof body.amount === "string" && !/^\d+(\.\d{1,2})?$/.test(body.amount.trim())) {
+    return c.json({ error: "Amount must be a positive amount with at most two decimal places." }, 400);
+  }
   if (!orderId || orderId.length > 64) {
     return c.json({ error: "Order ID is required (1–64 characters)." }, 400);
   }
@@ -113,11 +119,16 @@ merchantRoutes.post("/payments", async (c) => {
   }
 
   const holdRaw = Number(body.stockHoldMinutes ?? 15);
-  const stockHoldMinutes = Number.isFinite(holdRaw)
-    ? Math.max(1, Math.min(1440, Math.round(holdRaw)))
-    : 15;
+  if (!Number.isSafeInteger(holdRaw) || holdRaw < 10 || holdRaw > 15) {
+    return c.json({ error: "stockHoldMinutes must be between 10 and 15 minutes." }, 400);
+  }
+  const stockHoldMinutes = holdRaw;
   const stockHoldExpiresAt = new Date(Date.now() + stockHoldMinutes * 60 * 1000);
+  if (!Array.isArray(body.items) || body.items.length > 50) {
+    return c.json({ error: "items must be an array with at most 50 order lines." }, 400);
+  }
   const items = sanitizeItems(body.items);
+  if (items.length !== body.items.length) return c.json({ error: "Each item needs a name, valid quantity, and valid unit price." }, 400);
   const paymentId = `pay_${randomHex(6)}`;
   const paymentLink = buildPaymentLink(c.env.RECEIPT_PORTAL_URL ?? "", paymentId);
 
@@ -240,7 +251,18 @@ merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
   }
 
   const nextStatus = verdict === "approved" ? "VERIFIED" : "REJECTED";
-  const updated = await prisma.$transaction(async (tx) => {
+  let updated;
+  try {
+    updated = await prisma.$transaction(async (tx) => {
+    const statusClaim = await tx.payment.updateMany({
+      where: { id: payment.id, status: "PROCESSING" },
+      data: {
+        status: nextStatus,
+        ...(courierName !== undefined ? { courierName } : {}),
+        ...(trackingNumber !== undefined ? { trackingNumber } : {}),
+      },
+    });
+    if (statusClaim.count !== 1) throw new Error("PAYMENT_VERDICT_RACE");
     await tx.receiptSubmission.update({
       where: { id: latestReceipt.id },
       data: { verdict, verdictAt: new Date() },
@@ -258,16 +280,17 @@ merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
       }
     }
 
-    return tx.payment.update({
+    return tx.payment.findUniqueOrThrow({
       where: { id: payment.id },
-      data: {
-        status: nextStatus,
-        ...(courierName !== undefined ? { courierName } : {}),
-        ...(trackingNumber !== undefined ? { trackingNumber } : {}),
-      },
       include: { receipts: { orderBy: { createdAt: "desc" } } },
     });
-  });
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === "PAYMENT_VERDICT_RACE") {
+      return c.json({ error: "Payment was already reviewed or its status changed. Refresh before retrying." }, 409);
+    }
+    throw error;
+  }
 
   return c.json({
     payment: serializePayment(updated),

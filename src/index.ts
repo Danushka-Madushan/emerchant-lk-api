@@ -75,12 +75,21 @@ export default {
           select: { id: true }, take: 500,
         });
         for (const payment of expiredPayments) {
+          // Claim the expiry transition first; receipt uploads or another cron
+          // may have changed this payment since the initial candidate query.
+          const expired = await tx.payment.updateMany({
+            where: { id: payment.id, status: "PENDING", stockHoldExpiresAt: { not: null, lt: now }, receipts: { none: {} } },
+            data: { status: "REJECTED" },
+          });
+          if (expired.count !== 1) continue;
           const held = await tx.inventoryReservation.findMany({ where: { paymentId: payment.id, status: "HELD" } });
           for (const reservation of held) {
-            await tx.inventoryItem.update({ where: { id: reservation.inventoryItemId }, data: { stockQuantity: { increment: reservation.quantity } } });
-            await tx.inventoryReservation.update({ where: { id: reservation.id }, data: { status: "RELEASED", releasedAt: now } });
+            const released = await tx.inventoryReservation.updateMany({ where: { id: reservation.id, status: "HELD" }, data: { status: "RELEASED", releasedAt: now } });
+            if (released.count === 1) {
+              await tx.inventoryItem.update({ where: { id: reservation.inventoryItemId }, data: { stockQuantity: { increment: reservation.quantity } } });
+            }
           }
-          await tx.payment.update({ where: { id: payment.id }, data: { status: "REJECTED" } });
+
         }
         return expiredPayments.length;
       });
