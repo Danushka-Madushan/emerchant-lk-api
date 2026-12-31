@@ -1,6 +1,7 @@
 import type { Payment, ReceiptSubmission } from "@prisma/client";
 
 export interface OrderItemDTO {
+  sku?: string;
   name: string;
   quantity: number;
   unitPrice: number;
@@ -48,6 +49,13 @@ export interface PaymentDTO {
   accountNumber: string;
   accountHolder: string | null;
   buyerPhone: string | null;
+  buyerName: string | null;
+  buyerAddress: string | null;
+  buyerCity: string | null;
+  buyerPostalCode: string | null;
+  dispatchStatus: string;
+  dispatchedAt: string | null;
+  deliveredAt: string | null;
   items: OrderItemDTO[];
   stockHoldMinutes: number;
   stockHoldExpiresAt: string | null;
@@ -65,6 +73,17 @@ export type PaymentWithReceipts = Payment & {
   receipts: ReceiptSubmission[];
 };
 
+export interface RateLimitAdapter {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+/** Keeps public-route limiter decisions testable while allowing local dev without Cloudflare bindings. */
+export async function isRateLimitAllowed(limiter: RateLimitAdapter | undefined, key: string): Promise<boolean> {
+  if (!limiter) return true;
+  const result = await limiter.limit({ key });
+  return result.success;
+}
+
 export function buildPaymentLink(portalBaseUrl: string, paymentId: string): string {
   const base = (portalBaseUrl || "http://localhost:5173").replace(/\/+$/, "");
   return `${base}/slip_upload/${encodeURIComponent(paymentId)}`;
@@ -78,9 +97,14 @@ export function sanitizeItems(raw: unknown): OrderItemDTO[] {
     const obj = entry as Record<string, unknown>;
     const name = typeof obj.name === "string" ? obj.name.trim() : "";
     if (!name) continue;
-    const quantity = Math.max(1, Math.min(999, Math.round(Number(obj.quantity ?? 1) || 1)));
-    const unitPrice = Math.max(0, Number(obj.unitPrice ?? 0) || 0);
-    cleaned.push({ name: name.slice(0, 120), quantity, unitPrice });
+    const sku = typeof obj.sku === "string" && obj.sku.trim() ? obj.sku.trim().toUpperCase().slice(0, 40) : undefined;
+    const quantityRaw = Number(obj.quantity ?? 1);
+    const priceRaw = Number(obj.unitPrice ?? 0);
+    if (!Number.isSafeInteger(quantityRaw) || quantityRaw < 1 || quantityRaw > 999) continue;
+    if (!Number.isFinite(priceRaw) || priceRaw < 0 || priceRaw > 999_999_999) continue;
+    const quantity = quantityRaw;
+    const unitPrice = Math.round(priceRaw * 100) / 100;
+    cleaned.push({ ...(sku ? { sku } : {}), name: name.slice(0, 120), quantity, unitPrice });
   }
   return cleaned.slice(0, 50);
 }
@@ -90,6 +114,7 @@ function parseOrderItems(raw: unknown): OrderItemDTO[] {
   return raw
     .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
     .map((item) => ({
+      ...(typeof item.sku === "string" && item.sku.trim() ? { sku: item.sku.trim().toUpperCase().slice(0, 40) } : {}),
       name: String(item.name ?? "Order item"),
       quantity: Math.max(1, Number(item.quantity ?? 1) || 1),
       unitPrice: Math.max(0, Number(item.unitPrice ?? 0) || 0),
@@ -137,6 +162,48 @@ export function serializeReceipt(r: ReceiptSubmission): ReceiptSubmissionDTO {
   };
 }
 
+export type DispatchState = "NOT_DISPATCHED" | "DISPATCHED" | "DELIVERED";
+
+export function validateDispatchTransition(paymentStatus: string, current: DispatchState, next: DispatchState): string | null {
+  if (paymentStatus !== "VERIFIED") return "Fulfillment can only start after payment verification.";
+  if (current === next) return null;
+  if (current === "DELIVERED") return "Delivered orders cannot transition back to an earlier dispatch state.";
+  if (next === "DELIVERED" && current !== "DISPATCHED") return "Mark the order DISPATCHED before marking it DELIVERED.";
+  if (next === "NOT_DISPATCHED") return "Dispatch status cannot be reset once fulfillment begins.";
+  return null;
+}
+
+export function normalizeBankReference(value: string): string {
+  return value.trim().replace(/\s+/g, "").toUpperCase();
+}
+
+export function isBeneficiaryAccountMismatch(extracted: string | null | undefined, expected: string): boolean {
+  const normalizedExtracted = extracted?.replace(/[\s-]/g, "").toUpperCase() ?? "";
+  const normalizedExpected = expected.replace(/[\s-]/g, "").toUpperCase();
+  return normalizedExtracted.length >= 6 && normalizedExtracted !== normalizedExpected;
+}
+
+export function normalizePhoneDigits(value: string | null | undefined): string {
+  return value?.replace(/\D/g, "") ?? "";
+}
+
+export const RISK_REPORT_CATEGORIES = ["PAYMENT_SUSPECTED_FRAUD", "MERCHANT_CONCERN", "DELIVERY_ISSUE", "OTHER"] as const;
+export type RiskReportCategory = typeof RISK_REPORT_CATEGORIES[number];
+
+export function normalizeRiskReportInput(category: unknown, details: unknown): { category: RiskReportCategory; details: string | null } | null {
+  if (typeof category !== "string" || !RISK_REPORT_CATEGORIES.includes(category as RiskReportCategory)) return null;
+  return { category: category as RiskReportCategory, details: typeof details === "string" && details.trim() ? details.trim().slice(0, 500) : null };
+}
+
+export function calculateMerchantRiskProfile(totalPayments: number, verifiedPayments: number, rejectedPayments: number, openReports: number) {
+  if (totalPayments <= 0) return { score: null, level: "INSUFFICIENT_DATA", totalPayments, verifiedPayments, rejectedPayments, openReports, rejectionPenalty: 0, reportPenalty: 0 };
+  const rejectionPenalty = Math.min(30, Math.round(Math.max(0, rejectedPayments) / totalPayments * 30));
+  const reportPenalty = Math.min(40, Math.max(0, openReports) * 10);
+  const score = Math.max(0, 100 - rejectionPenalty - reportPenalty);
+  const level = score >= 80 ? "LOW" : score >= 50 ? "REVIEW" : "HIGH";
+  return { score, level, totalPayments, verifiedPayments, rejectedPayments, openReports, rejectionPenalty, reportPenalty };
+}
+
 export function serializePayment(p: PaymentWithReceipts): PaymentDTO {
   const receipts = p.receipts.map(serializeReceipt);
   return {
@@ -150,6 +217,13 @@ export function serializePayment(p: PaymentWithReceipts): PaymentDTO {
     accountNumber: p.accountNumber,
     accountHolder: p.accountHolder,
     buyerPhone: p.buyerPhone,
+    buyerName: p.buyerName,
+    buyerAddress: p.buyerAddress,
+    buyerCity: p.buyerCity,
+    buyerPostalCode: p.buyerPostalCode,
+    dispatchStatus: p.dispatchStatus,
+    dispatchedAt: p.dispatchedAt ? p.dispatchedAt.toISOString() : null,
+    deliveredAt: p.deliveredAt ? p.deliveredAt.toISOString() : null,
     items: parseOrderItems(p.items),
     stockHoldMinutes: p.stockHoldMinutes,
     stockHoldExpiresAt: p.stockHoldExpiresAt ? p.stockHoldExpiresAt.toISOString() : null,

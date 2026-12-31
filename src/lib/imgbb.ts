@@ -16,10 +16,14 @@ interface ImgbbApiResponse {
   error?: { message?: string };
 }
 
+export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
 export async function uploadImageToImgbb(
   image: Blob,
   apiKey: string | undefined,
-  filename = "receipt.png"
+  filename = "receipt.png",
+  fetcher: FetchLike = fetch,
+  timeoutMs = 15_000
 ): Promise<ImgbbUploadResult> {
   const trimmed = apiKey?.trim();
   if (!trimmed) {
@@ -29,22 +33,33 @@ export async function uploadImageToImgbb(
   const body = new FormData();
   body.append("image", image, filename);
 
-  const response = await fetch(
-    `https://api.imgbb.com/1/upload?key=${encodeURIComponent(trimmed)}`,
-    { method: "POST", body }
-  );
+  let response: Response;
+  try {
+    response = await fetcher(
+      `https://api.imgbb.com/1/upload?key=${encodeURIComponent(trimmed)}`,
+      { method: "POST", body, signal: AbortSignal.timeout(timeoutMs) }
+    );
+  } catch (error) {
+    const reason = error instanceof Error && error.name === "TimeoutError" ? "timed out" : "could not be reached";
+    throw new Error(`ImgBB upload ${reason}. Please retry the receipt upload.`);
+  }
 
   const payload = (await response.json().catch(() => null)) as ImgbbApiResponse | null;
-  if (!response.ok || !payload?.success || !payload.data?.url) {
+  const data = payload?.data;
+  let imageUrl: URL | null = null;
+  try {
+    if (data?.url) imageUrl = new URL(data.url);
+  } catch {}
+  if (!response.ok || !payload?.success || !data?.url || !imageUrl || imageUrl.protocol !== "https:") {
     throw new Error(
       payload?.error?.message ?? `ImgBB upload failed with HTTP ${response.status}`
     );
   }
 
   return {
-    url: payload.data.url,
-    displayUrl: payload.data.display_url ?? payload.data.url,
-    thumbUrl: payload.data.thumb?.url ?? null,
-    deleteUrl: payload.data.delete_url ?? null,
+    url: data.url,
+    displayUrl: data.display_url ?? data.url,
+    thumbUrl: data.thumb?.url ?? null,
+    deleteUrl: data.delete_url ?? null,
   };
 }

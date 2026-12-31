@@ -7,8 +7,13 @@
     "dev": "wrangler dev",
     "deploy": "prisma generate && wrangler deploy",
     "typecheck": "tsc --noEmit",
+    "test": "node --test payments.test.mjs receipt-integrations.test.mjs",
     "db:generate": "prisma generate",
-    "db:push": "prisma db push"
+    "db:push": "prisma db push",
+    "db:integration-test": "node scripts/dev-db-integration-test.mjs",
+    "db:api-test": "node scripts/api-route-integration-test.mjs",
+    "db:inspect": "node scripts/inspect-dev-schema.mjs",
+    "db:cleanup-test": "node scripts/cleanup-api-test-data.mjs"
   },
   "dependencies": {
     "@prisma/adapter-pg": "7.10.1",

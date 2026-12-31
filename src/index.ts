@@ -5,7 +5,7 @@ import { adminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
 import { merchantRoutes } from "./routes/merchant";
 import { publicRoutes } from "./routes/public";
-import type { AppEnv } from "./types";
+import type { AppEnv, Bindings } from "./types";
 
 const app = new Hono<AppEnv>();
 
@@ -63,4 +63,49 @@ app.onError((err, c) => {
   return c.json({ error: err.message || "Internal server error." }, 500);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: Bindings, _ctx: ExecutionContext) {
+    const prisma = createPrismaClient(env.DATABASE_URL);
+    try {
+      const now = new Date();
+      const expiredCount = await prisma.$transaction(async (tx) => {
+        const expiredPayments = await tx.payment.findMany({
+          where: { status: "PENDING", stockHoldExpiresAt: { not: null, lt: now }, receipts: { none: {} } },
+          select: { id: true }, take: 500,
+        });
+        for (const payment of expiredPayments) {
+          // Claim the expiry transition first; receipt uploads or another cron
+          // may have changed this payment since the initial candidate query.
+          const expired = await tx.payment.updateMany({
+            where: { id: payment.id, status: "PENDING", stockHoldExpiresAt: { not: null, lt: now }, receipts: { none: {} } },
+            data: { status: "REJECTED" },
+          });
+          if (expired.count !== 1) continue;
+          await tx.paymentAuditEvent.create({
+            data: {
+              paymentId: payment.id,
+              event: "PAYMENT_LINK_EXPIRED",
+              fromStatus: "PENDING",
+              toStatus: "REJECTED",
+              metadata: { reason: "receipt_not_submitted_before_stock_hold_expiry" },
+            },
+          });
+          const held = await tx.inventoryReservation.findMany({ where: { paymentId: payment.id, status: "HELD" } });
+          for (const reservation of held) {
+            const released = await tx.inventoryReservation.updateMany({ where: { id: reservation.id, status: "HELD" }, data: { status: "RELEASED", releasedAt: now } });
+            if (released.count === 1) {
+              await tx.inventoryItem.update({ where: { id: reservation.inventoryItemId }, data: { stockQuantity: { increment: reservation.quantity } } });
+              await tx.paymentAuditEvent.create({ data: { paymentId: payment.id, event: "INVENTORY_STOCK_RELEASED", metadata: { inventoryItemId: reservation.inventoryItemId, quantity: reservation.quantity, reason: "PAYMENT_LINK_EXPIRY" } } });
+            }
+          }
+
+        }
+        return expiredPayments.length;
+      });
+      console.log(`Expired ${expiredCount} unsubmitted payment links and released held inventory.`);
+    } finally {
+      await prisma.$disconnect().catch(() => {});
+    }
+  },
+};
