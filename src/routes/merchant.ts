@@ -325,15 +325,22 @@ merchantRoutes.patch("/inventory/:id", async (c) => {
     return c.json({ error: "Inventory item not found." }, 404);
   }
 
+  if (typeof body.stockQuantity === "number" && (!Number.isSafeInteger(body.stockQuantity) || body.stockQuantity < 0 || body.stockQuantity > 1_000_000)) {
+    return c.json({ error: "stockQuantity must be a whole number between 0 and 1000000." }, 400);
+  }
+  if (typeof body.unitPrice === "number" && (!Number.isFinite(body.unitPrice) || body.unitPrice < 0 || body.unitPrice > 999_999_999)) {
+    return c.json({ error: "unitPrice must be between 0 and 999999999." }, 400);
+  }
+  if (typeof body.name === "string" && (!body.name.trim() || body.name.trim().length > 120)) {
+    return c.json({ error: "name must be 1–120 characters." }, 400);
+  }
   const updated = await prisma.inventoryItem.update({
     where: { id },
     data: {
       ...(typeof body.name === "string" && body.name.trim()
         ? { name: body.name.trim().slice(0, 120) }
         : {}),
-      ...(typeof body.stockQuantity === "number"
-        ? { stockQuantity: Math.max(0, Math.round(body.stockQuantity)) }
-        : {}),
+      ...(typeof body.stockQuantity === "number" ? { stockQuantity: body.stockQuantity } : {}),
       ...(typeof body.unitPrice === "number" && body.unitPrice >= 0
         ? { unitPrice: new Prisma.Decimal(body.unitPrice.toFixed(2)) }
         : {}),
@@ -359,4 +366,40 @@ merchantRoutes.delete("/inventory/:id", async (c) => {
   }
   await prisma.inventoryItem.delete({ where: { id } });
   return c.json({ deleted: true });
+});
+
+merchantRoutes.patch("/payments/:paymentId/tracking", async (c) => {
+  const user = c.get("authUser")!;
+  const id = c.req.param("paymentId").trim();
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (!body) return c.json({ error: "Invalid JSON payload." }, 400);
+  const courierName = typeof body.courierName === "string" ? body.courierName.trim().slice(0, 80) : "";
+  const trackingNumber = typeof body.trackingNumber === "string" ? body.trackingNumber.trim().slice(0, 80) : "";
+  if (!courierName || !trackingNumber) return c.json({ error: "Courier name and tracking number are required." }, 400);
+  const prisma = c.get("prisma");
+  const payment = await prisma.payment.findFirst({
+    where: { OR: [{ id }, { orderId: id }], ...(user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" }) },
+  });
+  if (!payment) return c.json({ error: "Payment not found." }, 404);
+  if (payment.status !== "VERIFIED") return c.json({ error: "Tracking can only be added after payment verification." }, 409);
+  const updated = await prisma.payment.update({ where: { id: payment.id }, data: { courierName, trackingNumber } });
+  return c.json({ payment: serializePayment({ ...updated, receipts: [] }) });
+});
+
+merchantRoutes.get("/fulfillment/export.csv", async (c) => {
+  const user = c.get("authUser")!;
+  const prisma = c.get("prisma");
+  const payments = await prisma.payment.findMany({
+    where: { status: "VERIFIED", ...(user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" }) },
+    orderBy: { updatedAt: "asc" }, take: 1000,
+  });
+  const columns = ["orderId", "merchantName", "amount", "currency", "buyerPhone", "courierName", "trackingNumber", "verifiedAt", "items"];
+  const csvCell = (value: unknown) => {
+    let text = typeof value === "string" ? value : value == null ? "" : JSON.stringify(value);
+    if (/^[=+@\\-\\t\\r]/.test(text)) text = `'${text}`;
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+  const rows = payments.map((p) => [p.orderId, p.merchantName, p.amount.toFixed(2), p.currency, p.buyerPhone, p.courierName, p.trackingNumber, p.updatedAt.toISOString(), p.items]);
+  const csv = [columns, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
+  return c.body(csv, 200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="emerchantlk-fulfillment.csv"', "Cache-Control": "no-store" });
 });

@@ -5,7 +5,7 @@ import { adminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
 import { merchantRoutes } from "./routes/merchant";
 import { publicRoutes } from "./routes/public";
-import type { AppEnv } from "./types";
+import type { AppEnv, Bindings } from "./types";
 
 const app = new Hono<AppEnv>();
 
@@ -63,4 +63,19 @@ app.onError((err, c) => {
   return c.json({ error: err.message || "Internal server error." }, 500);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: Bindings, _ctx: ExecutionContext) {
+    const prisma = createPrismaClient(env.DATABASE_URL);
+    try {
+      const now = new Date();
+      const expired = await prisma.payment.updateMany({
+        where: { status: "PENDING", stockHoldExpiresAt: { not: null, lt: now }, receipts: { none: {} } },
+        data: { status: "REJECTED" },
+      });
+      console.log(`Expired ${expired.count} unsubmitted payment links.`);
+    } finally {
+      await prisma.$disconnect().catch(() => {});
+    }
+  },
+};

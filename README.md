@@ -39,6 +39,8 @@ Backend for eMerchantLK merchant web/mobile clients, customer receipt portal, an
 | `GET /api/merchant/payments/recoverable` | Merchant/Admin | Pending links older than 24h without a receipt |
 | `GET /api/merchant/analytics` | Merchant/Admin | Payment counts, conversion ratio, and last-30-day verified revenue |
 | `/api/merchant/payments/:paymentId/verdict` | Merchant/Admin | Record merchant receipt verdict and courier data |
+| `PATCH /api/merchant/payments/:paymentId/tracking` | Merchant/Admin | Update courier and tracking number for verified orders |
+| `GET /api/merchant/fulfillment/export.csv` | Merchant/Admin | Download up to 1,000 verified orders for courier/fulfillment |
 | `/api/merchant/inventory` | Merchant/Admin | Merchant inventory operations |
 | `/api/admin/*` | Admin only | Platform overview, merchant applications, and administration |
 
@@ -49,6 +51,11 @@ Backend for eMerchantLK merchant web/mobile clients, customer receipt portal, an
 4. OCR findings and risk signals are stored for merchant review. OCR is advisory; it does not independently verify funds.
 5. Merchant records the verdict. Public link reflects processing, verified, or rejected state.
 6. Merchant/admin APIs enforce role checks and tenant scoping. Public endpoints must return only buyer-safe fields.
+
+## Scheduled expiry and fulfillment
+- Cloudflare Cron runs every five minutes and marks pending, receipt-free payment links as `REJECTED` when their configured stock-hold expiry passes.
+- Expiry does not mark bank transfers verified or decrement inventory.
+- CSV export and tracking updates are merchant-tenant scoped; admins can operate across merchants.
 
 ## Current delivery tracking
 See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for phases, gaps, acceptance criteria, and follow-on work. API/client contract changes should be coordinated with the web dashboard, mobile POS, receipt portal, and service dashboard.

@@ -9,6 +9,7 @@ export interface Bindings {
   CORS_ALLOWED_ORIGINS?: string;
   ADMIN_BOOTSTRAP_EMAIL?: string;
   ADMIN_BOOTSTRAP_PASSWORD?: string;
+  TASK_SECRET?: string;
 }
 
 export interface AuthUser {
