@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import { PaymentStatus, Prisma } from "@prisma/client";
 import { Hono } from "hono";
 import { randomHex } from "../lib/auth";
 import { buildPaymentLink, sanitizeItems, serializePayment } from "../lib/payments";
@@ -13,15 +13,46 @@ merchantRoutes.get("/payments", async (c) => {
   const user = c.get("authUser")!;
   const prisma = c.get("prisma");
 
-  const where = user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" };
+  const statusRaw = c.req.query("status");
+  const status = statusRaw === "PENDING" || statusRaw === "PROCESSING" || statusRaw === "VERIFIED" || statusRaw === "REJECTED"
+    ? statusRaw as PaymentStatus
+    : undefined;
+  const search = c.req.query("q")?.trim().slice(0, 80);
+  const page = Math.max(1, Math.min(10000, Number(c.req.query("page")) || 1));
+  const pageSize = Math.max(1, Math.min(100, Number(c.req.query("pageSize")) || 50));
+  const where = {
+    ...(user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" }),
+    ...(status ? { status } : {}),
+    ...(search ? { OR: [{ orderId: { contains: search, mode: "insensitive" as const } }, { merchantName: { contains: search, mode: "insensitive" as const } }] } : {}),
+  };
+  const total = await c.get("prisma").payment.count({ where });
   const payments = await prisma.payment.findMany({
     where,
     include: { receipts: { orderBy: { createdAt: "desc" } } },
     orderBy: { createdAt: "desc" },
-    take: 100,
+    skip: (page - 1) * pageSize,
+    take: pageSize,
   });
 
-  return c.json({ payments: payments.map(serializePayment) });
+  return c.json({ payments: payments.map(serializePayment), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } });
+});
+
+merchantRoutes.get("/analytics", async (c) => {
+  const user = c.get("authUser")!;
+  const prisma = c.get("prisma");
+  const where = user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" };
+  const since = new Date();
+  since.setDate(since.getDate() - 30);
+  const [total, verified, processing, rejected, pending, recent] = await Promise.all([
+    prisma.payment.count({ where }),
+    prisma.payment.count({ where: { ...where, status: "VERIFIED" } }),
+    prisma.payment.count({ where: { ...where, status: "PROCESSING" } }),
+    prisma.payment.count({ where: { ...where, status: "REJECTED" } }),
+    prisma.payment.count({ where: { ...where, status: "PENDING" } }),
+    prisma.payment.findMany({ where: { ...where, status: "VERIFIED", updatedAt: { gte: since } }, select: { amount: true, updatedAt: true } }),
+  ]);
+  const revenue30d = recent.reduce((sum, payment) => sum + Number(payment.amount), 0);
+  return c.json({ analytics: { totalPayments: total, verifiedPayments: verified, processingPayments: processing, rejectedPayments: rejected, pendingPayments: pending, conversionRate: total ? Number((verified / total * 100).toFixed(2)) : 0, revenue30d: revenue30d.toFixed(2), revenueCurrency: "LKR", periodDays: 30 } });
 });
 
 merchantRoutes.post("/payments", async (c) => {
@@ -69,6 +100,10 @@ merchantRoutes.post("/payments", async (c) => {
   const amountNum = Number(body.amount);
   if (!orderId || orderId.length > 64) {
     return c.json({ error: "Order ID is required (1–64 characters)." }, 400);
+  }
+  const orderAlreadyExists = await prisma.payment.findUnique({ where: { orderId }, select: { id: true } });
+  if (orderAlreadyExists) {
+    return c.json({ error: "A payment with this order ID already exists." }, 409);
   }
   if (!Number.isFinite(amountNum) || amountNum <= 0 || amountNum > 999_999_999) {
     return c.json({ error: "Amount must be a positive number." }, 400);
@@ -203,6 +238,24 @@ merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
   });
 });
 
+merchantRoutes.get("/payments/recoverable", async (c) => {
+  const user = c.get("authUser")!;
+  const prisma = c.get("prisma");
+  const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const payments = await prisma.payment.findMany({
+    where: {
+      ...(user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" }),
+      createdAt: { lt: cutoff },
+      status: "PENDING",
+      receipts: { none: {} },
+    },
+    orderBy: { createdAt: "asc" },
+    take: 100,
+    include: { receipts: true },
+  });
+  return c.json({ payments: payments.map(serializePayment), count: payments.length, cutoff: cutoff.toISOString() });
+});
+
 merchantRoutes.get("/inventory", async (c) => {
   const user = c.get("authUser")!;
   if (!user.merchantId) {
@@ -234,10 +287,11 @@ merchantRoutes.post("/inventory", async (c) => {
       ? body.description.trim().slice(0, 300)
       : null;
   const unitPrice = Number(body?.unitPrice);
-  const stockQuantity = Math.max(0, Math.round(Number(body?.stockQuantity ?? 0) || 0));
+  const stockRaw = Number(body?.stockQuantity ?? 0);
+  const stockQuantity = Number.isFinite(stockRaw) ? Math.round(stockRaw) : -1;
 
-  if (!sku || !name || !Number.isFinite(unitPrice) || unitPrice < 0) {
-    return c.json({ error: "SKU, name, and valid unitPrice are required." }, 400);
+  if (!sku || sku.length > 40 || !name || name.length > 120 || !Number.isFinite(unitPrice) || unitPrice < 0 || unitPrice > 999_999_999 || !Number.isSafeInteger(stockQuantity) || stockQuantity < 0 || stockQuantity > 1_000_000) {
+    return c.json({ error: "SKU (1–40 chars), name (1–120 chars), unitPrice (0–999999999), and stockQuantity (0–1000000 whole units) are required." }, 400);
   }
 
   const prisma = c.get("prisma");

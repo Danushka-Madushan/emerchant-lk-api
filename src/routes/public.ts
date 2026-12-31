@@ -102,6 +102,17 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
     return c.json({ error: "This payment has already been verified." }, 409);
   }
 
+  // Server-side image fingerprint blocks exact duplicate receipt uploads.
+  const imageHash = Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", await imageEntry.arrayBuffer())),
+  )
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  const duplicateImage = await prisma.receiptSubmission.findFirst({ where: { imageHash } });
+  if (duplicateImage) {
+    return c.json({ error: "This receipt image was already submitted." }, 409);
+  }
+
   let parsedOcr: OcrPayloadShape | null = null;
   const ocrRaw = formData.get("ocrResult");
   if (typeof ocrRaw === "string" && ocrRaw.trim()) {
@@ -179,11 +190,25 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
     extractedStatus = asStringOrNull(statusObj.value ?? statusObj.raw);
   }
 
+  // OCR reference IDs are globally unique: a slip cannot be reused for another order.
+  // The database unique constraint is the final protection against concurrent uploads.
+  if (extractedReference) {
+    const normalizedReference = extractedReference.trim().replace(/\\s+/g, "").toUpperCase();
+    const reusedReference = await prisma.receiptSubmission.findFirst({
+      where: { extractedReference: normalizedReference, paymentId: { not: existing.id } },
+      select: { id: true },
+    });
+    if (reusedReference) {
+      return c.json({ error: "This bank transaction reference was already submitted for another payment." }, 409);
+    }
+  }
+
   const updated = await prisma.$transaction(async (tx) => {
     await tx.receiptSubmission.create({
       data: {
         paymentId: existing.id,
         ocrReceiptId,
+        imageHash,
         imageUrl: uploaded.url,
         imageDisplayUrl: uploaded.displayUrl,
         imageDeleteUrl: uploaded.deleteUrl,
@@ -195,7 +220,7 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
         recommendation,
         detectedBank,
         extractedAmount,
-        extractedReference,
+        extractedReference: extractedReference?.trim().replace(/\\s+/g, "").toUpperCase() ?? null,
         extractedDatetime,
         extractedAccount,
         extractedStatus,

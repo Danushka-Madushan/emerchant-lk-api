@@ -135,6 +135,7 @@ model ReceiptSubmission {
   paymentId          String
   payment            Payment   @relation(fields: [paymentId], references: [id], onDelete: Cascade)
   ocrReceiptId       String?
+  imageHash          String?   @unique
   imageUrl           String
   imageDisplayUrl    String?
   imageDeleteUrl     String?
@@ -146,7 +147,7 @@ model ReceiptSubmission {
   recommendation     String?
   detectedBank       String?
   extractedAmount    String?
-  extractedReference String?
+  extractedReference String?   @unique
   extractedDatetime  String?
   extractedAccount   String?
   extractedStatus    String?
