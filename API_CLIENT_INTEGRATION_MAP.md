@@ -1,0 +1,90 @@
+# eMerchantLK API Client Integration Map
+
+This document maps the endpoints in `postman/eMerchantLK.postman_collection.json` to the repositories and screens that call them. The route modules in `src/routes/` are the implementation source of truth; Postman request examples are checked against those validators before being used by a client.
+
+## Production domains
+
+| Domain | Service | Used by |
+| --- | --- | --- |
+| `https://api.emerchantlk.app` | Cloudflare Worker API | Receipt portal, merchant dashboard, homepage/admin |
+| `https://ocr-api.emerchantlk.app` | Railway OCR service | API Worker only; not called directly by browser clients |
+| `https://payments.emerchantlk.app` | Customer receipt portal | Buyer payment-link destination |
+| `https://portal.emerchantlk.app` | Merchant dashboard | Merchant login and workspace |
+| `https://emerchantlk.app` | Homepage and admin dashboard | Merchant application and admin operations |
+
+## Endpoint ownership and client mapping
+
+### Public / buyer endpoints
+
+| Method and route | Backend implementation | Client integration |
+| --- | --- | --- |
+| `GET /health` | `src/index.ts` | Operational health checks and Postman; not part of a browser workflow. |
+| `POST /api/public/applications` | `src/routes/public.ts` | `emerchant-lk-web-admin/src/lib/api.ts` — `submitApplication`; used by the homepage's Apply page. |
+| `GET /api/public/payments/:paymentId` | `src/routes/public.ts` | `emerchant-lk-receipt-portal/src/lib/api.ts` — `getPaymentDetails`; loads the buyer's payment, receipt status, stock-hold expiry and delivery state. The response includes the receipt image URLs used by the processing screen. |
+| `POST /api/public/payments/:paymentId/receipt` | `src/routes/public.ts` | `emerchant-lk-receipt-portal/src/lib/api.ts` — `submitReceiptToApi`; multipart fields are `image`, `sourceFileName`, `sourceFileType`, and `wasPdfConverted`. The Worker owns OCR invocation, duplicate checks, image storage and receipt persistence. Do not send client-calculated OCR scores. |
+| `POST /api/public/payments/:paymentId/report` | `src/routes/public.ts` | `emerchant-lk-receipt-portal/src/lib/api.ts` — `submitPaymentReport`; the receipt page exposes a buyer concern form. Allowed categories are `PAYMENT_SUSPECTED_FRAUD`, `MERCHANT_CONCERN`, `DELIVERY_ISSUE`, and `OTHER`. Details are optional and limited to 500 characters. |
+
+### Authentication endpoints
+
+| Method and route | Backend implementation | Client integration |
+| --- | --- | --- |
+| `POST /api/auth/login` | `src/routes/auth.ts` | `emerchant-lk-web-admin/src/lib/api.ts` — `adminLogin`; `emerchant-lk-web-client/src/lib/api.ts` — `merchantLogin`. Both use the same endpoint; the admin client verifies the returned role before storing the token. |
+| `GET /api/auth/me` | `src/routes/auth.ts` | Merchant client — `getMe`; admin client — `getAdminMe`. The admin dashboard checks the returned role before loading administrator data. |
+
+### Merchant endpoints
+
+The merchant dashboard is `emerchant-lk-web-client` (`https://portal.emerchantlk.app`). API helpers live in `src/lib/api.ts`; current page integration is in `src/pages/DashboardPage.tsx`.
+
+| Method and route | Client helper | Dashboard use |
+| --- | --- | --- |
+| `GET /api/merchant/payments?page=&pageSize=&status=&q=` | `listPayments` | Payment links list and optional server-side filtering/pagination. |
+| `POST /api/merchant/payments` | `createPayment` | Create payment links. The helper always sends an `items` array because the backend requires one (it may be empty). |
+| `POST /api/merchant/payments/:paymentId/verdict` | `submitVerdict` | Approve or reject a receipt while the payment is in `PROCESSING`. |
+| `GET /api/merchant/payments/:paymentId/audit` | `getPaymentAudit` | Inspect the payment lifecycle audit events. |
+| `GET /api/merchant/payments/recoverable` | `listRecoverablePayments` | Show old pending links and prepare WhatsApp recovery messages. Backend notification mode is `draft_only`; the client does not send messages automatically. |
+| `GET /api/merchant/analytics` | `getMerchantAnalytics` | Summary counts, conversion rate and 30-day verified revenue. |
+| `GET /api/merchant/analytics/daily?days=` | `getDailyAnalytics` | Daily link and verification activity. |
+| `PATCH /api/merchant/payments/:paymentId/tracking` | `updatePaymentTracking` | Save courier and tracking details after payment verification. |
+| `PATCH /api/merchant/payments/:paymentId/dispatch` | `updatePaymentDispatch` | Move a verified order through `DISPATCHED` then `DELIVERED`. The API enforces transition ordering. |
+| `GET /api/merchant/fulfillment/export.csv` | `downloadFulfillmentFile("export")` | Download the general fulfillment export. |
+| `GET /api/merchant/fulfillment/koombiyo.csv` | `downloadFulfillmentFile("koombiyo")` | Download the Koombiyo manifest. |
+| `GET /api/merchant/fulfillment/labels.html` | `downloadFulfillmentFile("labels")` | Download print-ready shipping labels. |
+| `GET /api/merchant/inventory` | `listInventory` | Inventory list. |
+| `POST /api/merchant/inventory` | `createInventoryItem` | Create an inventory item. |
+| `PATCH /api/merchant/inventory/:inventoryId` | `updateInventoryItem` | Update name, price, stock quantity or active state. |
+| `DELETE /api/merchant/inventory/:inventoryId` | `deleteInventoryItem` | Delete an inventory item. |
+
+### Admin endpoints
+
+The homepage/admin application is `emerchant-lk-web-admin` (`https://emerchantlk.app`). API helpers live in `src/lib/api.ts`; the administrator screens live in `src/pages/`.
+
+| Method and route | Client helper | Admin use |
+| --- | --- | --- |
+| `GET /api/admin/overview` | `getAdminOverview` | Platform KPI cards. |
+| `GET /api/admin/applications?status=` | `listApplications` | Merchant application queue. |
+| `POST /api/admin/applications/:applicationId/approve` | `approveApplication` | Approve an application and provision credentials. |
+| `POST /api/admin/applications/:applicationId/reject` | `rejectApplication` | Reject an application. |
+| `GET /api/admin/merchants` | `listMerchants` | Provisioned merchant list. |
+| `POST /api/admin/merchants` | `createMerchantAccount` | Manually provision a merchant. |
+| `PATCH /api/admin/merchants/:merchantId` | `updateMerchant` | Activate/suspend a merchant or change its plan. |
+| `GET /api/admin/merchants/:merchantId/risk-profile` | `getMerchantRiskProfile` | Display the operational merchant risk indicator and its explanatory caveat. It is not a fraud finding or automated suspension decision. |
+| `GET /api/admin/risk-reports?status=OPEN` | `listRiskReports` | Buyer-submitted concern queue. |
+| `PATCH /api/admin/risk-reports/:riskReportId` | `updateRiskReport` | Mark a report `REVIEWED` or `DISMISSED`. |
+
+## Server-to-server OCR integration
+
+Browser applications must not invoke OCR directly. The receipt portal submits the file to `POST /api/public/payments/:paymentId/receipt`; the Worker calls the OCR service using `OCR_API_URL` and the server-owned payment context. The Worker also sends the merchant's final verdict to the OCR service when an OCR receipt ID exists. The OCR base URL is `https://ocr-api.emerchantlk.app` in production.
+
+## Mobile client status
+
+`emerchant-lk-mobile-client` is not connected to the API yet.
+
+Its Android entry point currently renders the Compose starter `App()`. The POS screen and repository are demo implementations; `PosScreen` is not referenced by the app entry point, and the project has no configured shared HTTP client or token/session flow.
+
+Do not treat its local order creation or payment-link string as a real backend checkout. A separate mobile integration pass needs to implement login and token storage, `/api/auth/me`, payment/inventory requests, and server-returned payment links before those screens can be considered live.
+
+## Postman alignment notes
+
+- The collection's buyer report example now uses `PAYMENT_SUSPECTED_FRAUD`. The old `PAYMENT_ISSUE` value did not pass `normalizeRiskReportInput` in `src/lib/payments.ts`.
+- `postman/eMerchantLK.local.postman_environment.json` intentionally keeps `baseUrl` at `http://localhost:8787`; it is the local-development environment, not the production API configuration.
+- Routes listed here are present in the current Worker route modules. This map does not imply that deployment, database configuration, or external Railway/Cloudflare environment variables have been updated or verified remotely.
