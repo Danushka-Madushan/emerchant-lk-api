@@ -38,7 +38,7 @@ The merchant dashboard is `emerchant-lk-web-client` (`https://portal.emerchantlk
 | Method and route | Client helper | Dashboard use |
 | --- | --- | --- |
 | `GET /api/merchant/payments?page=&pageSize=&status=&q=` | `listPayments` | Payment links list and optional server-side filtering/pagination. |
-| `POST /api/merchant/payments` | `createPayment` | Create payment links. The helper always sends an `items` array because the backend requires one (it may be empty). |
+| `POST /api/merchant/payments` | `createPayment` | Create payment links. The helper always sends an `items` array because the backend requires one (it may be empty). Response includes a merchant-only `buyerTrust` snapshot with `CHECKED`, `UNAVAILABLE` or `NOT_PROVIDED` status. The lookup is advisory and fail-open. |
 | `POST /api/merchant/payments/:paymentId/verdict` | `submitVerdict` | Approve or reject a receipt while the payment is in `PROCESSING`. |
 | `GET /api/merchant/payments/:paymentId/audit` | `getPaymentAudit` | Inspect the payment lifecycle audit events. |
 | `GET /api/merchant/payments/recoverable` | `listRecoverablePayments` | Show old pending links and prepare WhatsApp recovery messages. Backend notification mode is `draft_only`; the client does not send messages automatically. |
@@ -73,7 +73,7 @@ The homepage/admin application is `emerchant-lk-web-admin` (`https://emerchantlk
 
 ## Server-to-server OCR integration
 
-Browser applications must not invoke OCR directly. The receipt portal submits the file to `POST /api/public/payments/:paymentId/receipt`; the Worker calls the OCR service using `OCR_API_URL` and the server-owned payment context. The Worker also sends the merchant's final verdict to the OCR service when an OCR receipt ID exists. The OCR base URL is `https://ocr-api.emerchantlk.app` in production.
+Browser applications must not invoke OCR directly. The receipt portal submits the file to `POST /api/public/payments/:paymentId/receipt`; the Worker calls the OCR service using `OCR_API_URL` and the server-owned payment context. Checkout creation also queries `GET /buyers/{phone}/trust`, and receipt upload refreshes the trust snapshot from the OCR response. The Worker records each merchant verdict in PostgreSQL's `OcrVerdictOutbox` in the same transaction as the payment decision, attempts delivery immediately, and retries failures from the five-minute scheduled handler with a lease and backoff. OCR treats a replay of the same verdict as already applied and rejects a conflicting verdict. Private OCR routes require the shared `OCR_INTERNAL_API_KEY` in the `X-OCR-API-Key` header; configure the same secret in Cloudflare Worker and Railway OCR variables. The OCR base URL is `https://ocr-api.emerchantlk.app` in production.
 
 ## Mobile client status
 
