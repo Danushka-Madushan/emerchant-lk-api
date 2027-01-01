@@ -122,8 +122,15 @@ model Payment {
   bankName           String
   accountNumber      String
   accountHolder      String?
-  buyerPhone         String?
-  buyerName          String?
+  buyerPhone                 String?
+  buyerTrustLookupStatus     String              @default("NOT_PROVIDED")
+  buyerTrustScore            Int?
+  buyerTrustFlaggedCount     Int?
+  buyerTrustVerifiedCount    Int?
+  buyerTrustLowWarning       Boolean             @default(false)
+  buyerTrustWarningBanner    String?
+  buyerTrustCheckedAt        DateTime?
+  buyerName                  String?
   buyerAddress       String?
   buyerCity          String?
   buyerPostalCode    String?
@@ -186,9 +193,30 @@ model ReceiptSubmission {
   ocrPayload         Json?
   verdict            String    @default("pending")
   verdictAt          DateTime?
+  ocrVerdictOutbox    OcrVerdictOutbox?
   createdAt          DateTime  @default(now())
 
   @@index([paymentId, createdAt(sort: Desc)])
+}
+
+model OcrVerdictOutbox {
+  id                  String           @id @default(cuid())
+  receiptSubmissionId String           @unique
+  receiptSubmission   ReceiptSubmission @relation(fields: [receiptSubmissionId], references: [id], onDelete: Cascade)
+  ocrReceiptId        String
+  buyerPhone          String?
+  verdict             String
+  status              String           @default("PENDING")
+  attempts            Int              @default(0)
+  nextAttemptAt       DateTime         @default(now())
+  lockedAt            DateTime?
+  deliveredAt         DateTime?
+  lastError           String?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([lockedAt])
 }
 
 model PaymentRiskReport {
