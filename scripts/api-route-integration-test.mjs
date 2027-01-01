@@ -98,7 +98,9 @@ try {
   });
   assert.equal(checkout.response.status, 201, JSON.stringify(checkout.payload));
   paymentId = checkout.payload.payment.id;
-  console.log("PASS: authenticated merchant checkout + stock reservation");
+  assert.ok(["CHECKED", "UNAVAILABLE"].includes(checkout.payload.payment.buyerTrust?.status), "checkout should return an explicit buyer-trust lookup status");
+  assert.equal(typeof checkout.payload.payment.buyerTrust?.lowTrustWarning, "boolean");
+  console.log("PASS: authenticated merchant checkout + stock reservation + explicit buyer-trust lookup status");
 
   const invalidReceipt = new FormData();
   invalidReceipt.append("image", new File([new Uint8Array([0, 1, 2, 3])], "receipt.png", { type: "image/png" }));
@@ -122,7 +124,8 @@ try {
   assert.equal(lookup.response.status, 200);
   assert.equal(lookup.payload.payment.buyerStatus, "INVOICE_READY");
   assert.equal("buyerAddress" in lookup.payload.payment, false, "public lookup must not expose full shipping address");
-  console.log("PASS: buyer-safe public lookup");
+  assert.equal("buyerTrust" in lookup.payload.payment, false, "public lookup must not expose merchant-only buyer trust data");
+  console.log("PASS: buyer-safe public lookup excludes shipping address and internal buyer trust data");
 
   const unauthenticatedMerchant = await call("/api/merchant/payments");
   assert.equal(unauthenticatedMerchant.response.status, 401, "merchant routes must reject missing credentials");
