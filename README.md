@@ -41,6 +41,8 @@ Backend for eMerchantLK merchant web/mobile clients, customer receipt portal, an
 
 The Worker CORS allowlist must include the three browser origins that call the API: `https://emerchantlk.app`, `https://portal.emerchantlk.app`, and `https://payments.emerchantlk.app`.
 
+For the complete endpoint-to-repository mapping, implemented frontend calls, Postman alignment notes, and remaining mobile integration gap, see [API_CLIENT_INTEGRATION_MAP.md](./API_CLIENT_INTEGRATION_MAP.md).
+
 ## Route overview
 | Route | Access | Purpose |
 | --- | --- | --- |
