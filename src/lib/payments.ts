@@ -1,4 +1,5 @@
 import type { Payment, ReceiptSubmission } from "@prisma/client";
+import type { BuyerTrustSnapshot } from "./ocr";
 
 export interface OrderItemDTO {
   sku?: string;
@@ -38,6 +39,18 @@ export interface ReceiptSubmissionDTO {
   createdAt: string;
 }
 
+export type BuyerTrustLookupStatus = "NOT_PROVIDED" | "CHECKED" | "UNAVAILABLE";
+
+export interface BuyerTrustDTO {
+  status: BuyerTrustLookupStatus;
+  score: number | null;
+  flaggedCount: number | null;
+  verifiedCount: number | null;
+  lowTrustWarning: boolean;
+  warningBanner: string | null;
+  checkedAt: string | null;
+}
+
 export interface PaymentDTO {
   id: string;
   merchantId: string | null;
@@ -49,6 +62,7 @@ export interface PaymentDTO {
   accountNumber: string;
   accountHolder: string | null;
   buyerPhone: string | null;
+  buyerTrust: BuyerTrustDTO;
   buyerName: string | null;
   buyerAddress: string | null;
   buyerCity: string | null;
@@ -204,6 +218,30 @@ export function calculateMerchantRiskProfile(totalPayments: number, verifiedPaym
   return { score, level, totalPayments, verifiedPayments, rejectedPayments, openReports, rejectionPenalty, reportPenalty };
 }
 
+/** Converts the OCR service's snake_case trust payload into a validated internal snapshot. */
+export function normalizeBuyerTrustSnapshot(raw: unknown): BuyerTrustSnapshot | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const data = raw as Record<string, unknown>;
+  const score = data.trust_score ?? data.score;
+  const flaggedCount = data.flagged_count ?? data.flaggedCount;
+  const verifiedCount = data.verified_count ?? data.verifiedCount;
+  const lowTrustWarning = data.low_trust_warning ?? data.lowTrustWarning;
+  if (
+    typeof score !== "number" || !Number.isInteger(score) || score < 0 || score > 100 ||
+    typeof flaggedCount !== "number" || !Number.isSafeInteger(flaggedCount) || flaggedCount < 0 ||
+    typeof verifiedCount !== "number" || !Number.isSafeInteger(verifiedCount) || verifiedCount < 0 ||
+    typeof lowTrustWarning !== "boolean"
+  ) return null;
+  const warning = data.warning_banner ?? data.warningBanner;
+  return {
+    score,
+    flaggedCount,
+    verifiedCount,
+    lowTrustWarning,
+    warningBanner: typeof warning === "string" ? warning.trim().slice(0, 240) || null : null,
+  };
+}
+
 export function serializePayment(p: PaymentWithReceipts): PaymentDTO {
   const receipts = p.receipts.map(serializeReceipt);
   return {
@@ -217,6 +255,17 @@ export function serializePayment(p: PaymentWithReceipts): PaymentDTO {
     accountNumber: p.accountNumber,
     accountHolder: p.accountHolder,
     buyerPhone: p.buyerPhone,
+    buyerTrust: {
+      status: p.buyerTrustLookupStatus === "CHECKED" || p.buyerTrustLookupStatus === "UNAVAILABLE"
+        ? p.buyerTrustLookupStatus
+        : "NOT_PROVIDED",
+      score: p.buyerTrustScore,
+      flaggedCount: p.buyerTrustFlaggedCount,
+      verifiedCount: p.buyerTrustVerifiedCount,
+      lowTrustWarning: p.buyerTrustLowWarning,
+      warningBanner: p.buyerTrustWarningBanner,
+      checkedAt: p.buyerTrustCheckedAt ? p.buyerTrustCheckedAt.toISOString() : null,
+    },
     buyerName: p.buyerName,
     buyerAddress: p.buyerAddress,
     buyerCity: p.buyerCity,
