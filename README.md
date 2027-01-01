@@ -29,6 +29,18 @@ Backend for eMerchantLK merchant web/mobile clients, customer receipt portal, an
 | `OCR_API_URL` | Optional bank-slip OCR service base URL |
 | `IMGBB_API_KEY` | Receipt image storage credential |
 
+## Production domains
+
+| Domain | Responsibility |
+| --- | --- |
+| `https://api.emerchantlk.app` | Cloudflare Workers backend API |
+| `https://ocr-api.emerchantlk.app` | Railway OCR verification API |
+| `https://payments.emerchantlk.app` | Customer receipt upload portal and payment links |
+| `https://portal.emerchantlk.app` | Merchant web dashboard |
+| `https://emerchantlk.app` | Public homepage and admin dashboard |
+
+The Worker CORS allowlist must include the three browser origins that call the API: `https://emerchantlk.app`, `https://portal.emerchantlk.app`, and `https://payments.emerchantlk.app`.
+
 ## Route overview
 | Route | Access | Purpose |
 | --- | --- | --- |
