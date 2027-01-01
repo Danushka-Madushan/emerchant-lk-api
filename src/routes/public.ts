@@ -99,6 +99,8 @@ publicRoutes.get("/payments/:paymentId", async (c) => {
     amount: safePayment.amount, currency: safePayment.currency, bankName: safePayment.bankName,
     accountNumber: safePayment.accountNumber, accountHolder: safePayment.accountHolder,
     items: safePayment.items, status: safePayment.status, buyerStatus, paymentLink: safePayment.paymentLink,
+    stockHoldMinutes: safePayment.stockHoldMinutes,
+    stockHoldExpiresAt: safePayment.stockHoldExpiresAt,
     courierName: safePayment.status === "VERIFIED" ? safePayment.courierName : null,
     trackingNumber: safePayment.status === "VERIFIED" ? safePayment.trackingNumber : null,
     dispatchStatus: safePayment.status === "VERIFIED" ? payment.dispatchStatus : null,
@@ -107,6 +109,7 @@ publicRoutes.get("/payments/:paymentId", async (c) => {
     createdAt: safePayment.createdAt, updatedAt: safePayment.updatedAt,
     latestReceipt: safePayment.latestReceipt ? {
       id: safePayment.latestReceipt.id, riskScore: safePayment.latestReceipt.riskScore,
+      imageUrl: safePayment.latestReceipt.imageUrl, imageDisplayUrl: safePayment.latestReceipt.imageDisplayUrl,
       riskLevel: safePayment.latestReceipt.riskLevel, recommendation: safePayment.latestReceipt.recommendation,
       detectedBank: safePayment.latestReceipt.detectedBank, extractedAmount: safePayment.latestReceipt.extractedAmount,
       extractedReference: safePayment.latestReceipt.extractedReference, extractedDatetime: safePayment.latestReceipt.extractedDatetime,
