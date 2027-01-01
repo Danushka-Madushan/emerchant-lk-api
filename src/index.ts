@@ -12,7 +12,14 @@ const app = new Hono<AppEnv>();
 app.use("*", async (c, next) => {
   const rawOrigins =
     c.env.CORS_ALLOWED_ORIGINS ??
-    "http://localhost:5173,http://localhost:5174,http://localhost:5175";
+    [
+      "https://emerchantlk.app",
+      "https://portal.emerchantlk.app",
+      "https://payments.emerchantlk.app",
+      "http://localhost:5173",
+      "http://localhost:5174",
+      "http://localhost:5175",
+    ].join(",");
   const allowed = rawOrigins
     .split(",")
     .map((s) => s.trim())
