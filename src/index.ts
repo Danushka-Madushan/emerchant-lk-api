@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { createPrismaClient } from "./lib/prisma";
+import { dispatchOcrVerdictOutbox } from "./lib/ocr-verdict-outbox";
 import { adminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
 import { merchantRoutes } from "./routes/merchant";
@@ -75,6 +76,15 @@ export default {
   async scheduled(_controller: ScheduledController, env: Bindings, _ctx: ExecutionContext) {
     const prisma = createPrismaClient(env.DATABASE_URL);
     try {
+      try {
+        const sync = await dispatchOcrVerdictOutbox(prisma, env, { limit: 50 });
+        if (sync.claimed > 0) {
+          console.log(`OCR verdict outbox: claimed=${sync.claimed}, delivered=${sync.delivered}, deferred=${sync.deferred}`);
+        }
+      } catch (error) {
+        console.error("OCR verdict outbox processing failed:", error instanceof Error ? error.message : "unknown error");
+      }
+
       const now = new Date();
       const expiredCount = await prisma.$transaction(async (tx) => {
         const expiredPayments = await tx.payment.findMany({
