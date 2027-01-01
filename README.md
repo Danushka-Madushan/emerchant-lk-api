@@ -20,13 +20,16 @@ Backend for eMerchantLK merchant web/mobile clients, customer receipt portal, an
 8. Run route-level Worker tests with `pnpm run db:api-test`; it starts local Wrangler, exercises authenticated/public/admin API routes against the test DB, then removes its tagged fixtures. If a prior forced stop leaves test fixtures, `pnpm run db:cleanup-test` removes only `API-TEST-*` merchants and their associated test records.
 9. Run `pnpm dev`; the health endpoint is `GET /health`.
 
+For an existing PostgreSQL database, apply `prisma/buyer-trust-snapshot-migration.sql` and `prisma/ocr-verdict-outbox-migration.sql` before deploying the buyer-trust and verdict-outbox changes. Fresh development databases receive these structures through the Prisma schema. The legacy development schema helper also applies both additions.
+
 ## Environment
 | Variable | Purpose |
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string |
 | `CORS_ALLOWED_ORIGINS` | Comma-separated allowed client origins |
 | `RECEIPT_PORTAL_URL` | Base URL used to generate customer checkout links |
-| `OCR_API_URL` | Optional bank-slip OCR service base URL |
+| `OCR_API_URL` | Bank-slip OCR service base URL |
+| `OCR_INTERNAL_API_KEY` | Shared secret required by the OCR service for receipt analysis, buyer-trust lookup and verdict feedback; configure the same value in Cloudflare Worker secrets and Railway OCR variables |
 | `IMGBB_API_KEY` | Receipt image storage credential |
 
 ## Production domains
