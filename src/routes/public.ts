@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { Hono, type Context } from "hono";
 import { uploadImageToImgbb } from "../lib/imgbb";
 import { verifyReceiptWithOcr } from "../lib/ocr";
-import { isBeneficiaryAccountMismatch, isRateLimitAllowed, normalizeBankReference, normalizeRiskReportInput, serializePayment } from "../lib/payments";
+import { isBeneficiaryAccountMismatch, isRateLimitAllowed, normalizeBankReference, normalizeBuyerTrustSnapshot, normalizeRiskReportInput, serializePayment } from "../lib/payments";
 import type { AppEnv } from "../types";
 
 export const publicRoutes = new Hono<AppEnv>();
@@ -48,6 +48,7 @@ interface OcrPayloadShape {
     status?: unknown;
   };
   signals?: unknown;
+  buyer_trust?: unknown;
 }
 
 function asStringOrNull(val: unknown, maxLength = 200): string | null {
@@ -214,9 +215,11 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
       expectedAmount: existing.amount.toFixed(2),
       expectedAccount: existing.accountNumber,
       buyerPhone: existing.buyerPhone,
-    });
+    }, fetch, 20_000, c.env.OCR_INTERNAL_API_KEY);
     parsedOcr = payload as OcrPayloadShape | null;
   }
+
+  const buyerTrustSnapshot = normalizeBuyerTrustSnapshot(parsedOcr?.buyer_trust);
 
   const sourceFileName =
     typeof formData.get("sourceFileName") === "string"
@@ -341,6 +344,15 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
                 status: extractedStatus,
               },
               signals: normalizeOcrSignals(parsedOcr.signals),
+              ...(buyerTrustSnapshot ? {
+                buyer_trust: {
+                  trust_score: buyerTrustSnapshot.score,
+                  flagged_count: buyerTrustSnapshot.flaggedCount,
+                  verified_count: buyerTrustSnapshot.verifiedCount,
+                  low_trust_warning: buyerTrustSnapshot.lowTrustWarning,
+                  warning_banner: buyerTrustSnapshot.warningBanner,
+                },
+              } : {}),
             } as unknown as Prisma.InputJsonValue)
           : undefined,
         verdict: "pending",
@@ -349,7 +361,18 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
 
     const statusClaim = await tx.payment.updateMany({
       where: { id: existing.id, status: "PENDING" },
-      data: { status: "PROCESSING" },
+      data: {
+        status: "PROCESSING",
+        ...(buyerTrustSnapshot ? {
+          buyerTrustLookupStatus: "CHECKED",
+          buyerTrustScore: buyerTrustSnapshot.score,
+          buyerTrustFlaggedCount: buyerTrustSnapshot.flaggedCount,
+          buyerTrustVerifiedCount: buyerTrustSnapshot.verifiedCount,
+          buyerTrustLowWarning: buyerTrustSnapshot.lowTrustWarning,
+          buyerTrustWarningBanner: buyerTrustSnapshot.warningBanner,
+          buyerTrustCheckedAt: new Date(),
+        } : {}),
+      },
     });
     if (statusClaim.count !== 1) throw new Error("PAYMENT_STATE_CHANGED");
     await tx.paymentAuditEvent.create({
@@ -358,7 +381,11 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
         event: "RECEIPT_SUBMITTED",
         fromStatus: existing.status,
         toStatus: "PROCESSING",
-        metadata: { receiptId: receipt.id, ocrAvailable: Boolean(ocrReceiptId), riskScore },
+        metadata: {
+          receiptId: receipt.id, ocrAvailable: Boolean(ocrReceiptId), riskScore,
+          buyerTrustRefreshed: Boolean(buyerTrustSnapshot),
+          buyerTrustLowWarning: buyerTrustSnapshot?.lowTrustWarning ?? false,
+        },
       },
     });
     return tx.payment.findUniqueOrThrow({
