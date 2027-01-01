@@ -1,0 +1,1443 @@
+{
+  "info": {
+    "name": "eMerchantLK API — Development Testing",
+    "description": "Generated from current API routes. Use only against a development/test database. Configure the companion environment first. Mutating requests create or change test records.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "Health & Auth",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health}}"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Healthy',()=>pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Public / Buyer",
+      "item": [
+        {
+          "name": "Apply as merchant",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/public/applications",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "public}}",
+                "applications}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"businessName\": \"Postman Test Store\",\n  \"contactName\": \"Test Contact\",\n  \"email\": \"postman-{{$timestamp}}@example.test\",\n  \"phone\": \"+94771234567\",\n  \"bankName\": \"Test Bank\",\n  \"accountNumber\": \"1234567890\",\n  \"accountHolder\": \"Postman Test Store\",\n  \"plan\": \"STARTER\",\n  \"notes\": \"Postman test\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d=pm.response.json();if(d.application?.id)pm.environment.set('applicationId',d.application.id);",
+                  "const d=pm.response.json();const a=d.application||d.data?.application||d;if(a.id)pm.environment.set('applicationId',a.id);if(a.email)pm.environment.set('merchantEmail',a.email);",
+                  "const d=pm.response.json();const a=d.application||d.data?.application||d;const b=JSON.parse(pm.variables.replaceIn(pm.request.body.raw));if(a.id)pm.environment.set('applicationId',a.id);pm.environment.set('merchantEmail',a.email||b.email);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Admin",
+      "item": [
+        {
+          "name": "Admin login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "auth}}",
+                "login}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"password\": \"{{adminPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d=pm.response.json();if(d.token)pm.environment.set('accessToken',d.token);",
+                  "const d=pm.response.json();if(d.token){pm.environment.set('adminToken',d.token);pm.environment.set('accessToken',d.token);}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Overview",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/overview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "admin}}",
+                "overview}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Applications",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/applications?status=PENDING",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "admin}}",
+                "applications?status=PENDING}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Approve application",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/applications/{{applicationId}}/approve",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "admin}}",
+                "applications}}",
+                "{{applicationId}}}}",
+                "approve}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"password\": \"ChangeThisTestPassword123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if(pm.response.code>=200&&pm.response.code<300){pm.environment.set('applicationApproved','true');pm.environment.set('merchantPassword','ChangeThisTestPassword123');}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Merchant login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "auth}}",
+                "login}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{merchantEmail}}\",\n  \"password\": \"{{merchantPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d=pm.response.json();if(d.token)pm.environment.set('accessToken',d.token);if(d.user?.merchantId)pm.environment.set('merchantId',d.user.merchantId);",
+                  "const d=pm.response.json();if(d.token){pm.environment.set('merchantToken',d.token);pm.environment.set('accessToken',d.token);}if(d.user?.merchantId)pm.environment.set('merchantId',d.user.merchantId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Current user",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "auth}}",
+                "me}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Reject application",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/applications/{{applicationId}}/reject",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "admin}}",
+                "applications}}",
+                "{{applicationId}}}}",
+                "reject}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List merchants",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/merchants",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "admin}}",
+                "merchants}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create merchant",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/merchants",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "admin}}",
+                "merchants}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"businessName\": \"Postman Created Merchant\",\n  \"contactName\": \"Test Contact\",\n  \"email\": \"postman-created@example.test\",\n  \"phone\": \"+94771234567\",\n  \"bankName\": \"Test Bank\",\n  \"accountNumber\": \"1234567890\",\n  \"accountHolder\": \"Postman Created Merchant\",\n  \"plan\": \"STARTER\",\n  \"password\": \"ChangeThisTestPassword123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d=pm.response.json();if(d.merchant?.id)pm.environment.set('merchantId',d.merchant.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update merchant",
+          "request": {
+            "method": "PATCH",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/merchants/{{merchantId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "admin}}",
+                "merchants}}",
+                "{{merchantId}}}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"ACTIVE\",\n  \"plan\": \"GROWTH\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Merchant risk profile",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/merchants/{{merchantId}}/risk-profile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "admin}}",
+                "merchants}}",
+                "{{merchantId}}}}",
+                "risk-profile}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Risk reports",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/risk-reports?status=OPEN",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "admin}}",
+                "risk-reports?status=OPEN}}"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Merchant / Checkout & Payments",
+      "item": [
+        {
+          "name": "List payments",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/payments?page=1&pageSize=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "payments?page=1&pageSize=20}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create checkout payment",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "payments}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderId\": \"POSTMAN-ORDER-{{$timestamp}}\",\n  \"amount\": \"2500.00\",\n  \"currency\": \"LKR\",\n  \"merchantName\": \"Postman Test Store\",\n  \"bankName\": \"Test Bank\",\n  \"accountNumber\": \"1234567890\",\n  \"accountHolder\": \"Postman Test Store\",\n  \"buyerName\": \"Test Buyer\",\n  \"buyerPhone\": \"+94771234567\",\n  \"buyerAddress\": \"10 Test Street\",\n  \"buyerCity\": \"Colombo\",\n  \"buyerPostalCode\": \"00100\",\n  \"courierName\": \"Local Express\",\n  \"stockHoldMinutes\": 15,\n  \"items\": [\n    {\n      \"name\": \"Test Product\",\n      \"quantity\": 2,\n      \"unitPrice\": 1250\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Created',()=>pm.response.to.have.status(201));",
+                  "const d=pm.response.json();if(d.payment){pm.environment.set('paymentId',d.payment.id);pm.environment.set('orderId',d.payment.orderId);}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Buyer payment lookup",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/public/payments/{{paymentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "public}}",
+                "payments}}",
+                "{{paymentId}}}}"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Upload receipt image",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/public/payments/{{paymentId}}/receipt",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "public",
+                "payments",
+                "{{paymentId}}",
+                "receipt"
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "image",
+                  "type": "file",
+                  "src": ""
+                },
+                {
+                  "key": "sourceFileName",
+                  "type": "text",
+                  "value": "postman-test-receipt.png"
+                },
+                {
+                  "key": "sourceFileType",
+                  "type": "text",
+                  "value": "image/png"
+                },
+                {
+                  "key": "wasPdfConverted",
+                  "type": "text",
+                  "value": "false"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if(pm.response.code>=200&&pm.response.code<300)pm.environment.set('receiptUploaded','true');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Submit buyer concern",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/public/payments/{{paymentId}}/report",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "public}}",
+                "payments}}",
+                "{{paymentId}}}}",
+                "report}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"category\": \"PAYMENT_ISSUE\",\n  \"details\": \"Postman development test report.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d=pm.response.json();if(d.report?.id)pm.environment.set('riskReportId',d.report.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Review risk report",
+          "request": {
+            "method": "PATCH",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/risk-reports/{{riskReportId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "admin}}",
+                "risk-reports}}",
+                "{{riskReportId}}}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"REVIEWED\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Approve receipt",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/payments/{{paymentId}}/verdict",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "payments}}",
+                "{{paymentId}}}}",
+                "verdict}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"verdict\": \"approved\",\n  \"courierName\": \"Local Express\",\n  \"trackingNumber\": \"POSTMAN-TRACK-001\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if(pm.response.code>=200&&pm.response.code<300)pm.environment.set('receiptApproved','true');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject receipt (use separate payment)",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/payments/{{paymentId}}/verdict",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "payments}}",
+                "{{paymentId}}}}",
+                "verdict}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"verdict\": \"rejected_fraud\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Audit history",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/payments/{{paymentId}}/audit",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "payments}}",
+                "{{paymentId}}}}",
+                "audit}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Recoverable payments",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/payments/recoverable",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "payments}}",
+                "recoverable}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Analytics",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/analytics",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "analytics}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Daily analytics",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/analytics/daily?days=30",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "analytics}}",
+                "daily?days=30}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update tracking",
+          "request": {
+            "method": "PATCH",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/payments/{{paymentId}}/tracking",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "payments}}",
+                "{{paymentId}}}}",
+                "tracking}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"courierName\": \"Local Express\",\n  \"trackingNumber\": \"POSTMAN-TRACK-001\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Mark dispatched",
+          "request": {
+            "method": "PATCH",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/payments/{{paymentId}}/dispatch",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "payments}}",
+                "{{paymentId}}}}",
+                "dispatch}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"DISPATCHED\",\n  \"courierName\": \"Local Express\",\n  \"trackingNumber\": \"POSTMAN-TRACK-001\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Mark delivered",
+          "request": {
+            "method": "PATCH",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/payments/{{paymentId}}/dispatch",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "payments}}",
+                "{{paymentId}}}}",
+                "dispatch}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"DELIVERED\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Fulfillment CSV",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/fulfillment/export.csv",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "fulfillment}}",
+                "export.csv}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Koombiyo manifest CSV",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/fulfillment/koombiyo.csv",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "fulfillment}}",
+                "koombiyo.csv}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Shipping labels HTML",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/fulfillment/labels.html",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "fulfillment}}",
+                "labels.html}}"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Merchant / Inventory",
+      "item": [
+        {
+          "name": "List inventory",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/inventory",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "inventory}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create inventory item",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/inventory",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "inventory}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sku\": \"POSTMAN-SKU-001\",\n  \"name\": \"Postman Stock Item\",\n  \"description\": \"Test item\",\n  \"unitPrice\": 500,\n  \"stockQuantity\": 25\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d=pm.response.json();if(d.item?.id)pm.environment.set('inventoryId',d.item.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update inventory item",
+          "request": {
+            "method": "PATCH",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/inventory/{{inventoryId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "inventory}}",
+                "{{inventoryId}}}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Updated Test Item\",\n  \"stockQuantity\": 20,\n  \"unitPrice\": 550,\n  \"isActive\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Delete inventory item",
+          "request": {
+            "method": "DELETE",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/merchant/inventory/{{inventoryId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api}}",
+                "merchant}}",
+                "inventory}}",
+                "{{inventoryId}}}}"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "if(pm.info.requestName==='Health'){['applicationId','applicationApproved','merchantEmail','merchantPassword','adminToken','merchantToken','accessToken','merchantId','paymentId','orderId','receiptUploaded','receiptApproved','rejectPaymentId','rejectApplicationId','inventoryId','riskReportId'].forEach(k=>pm.environment.unset(k));}const n=pm.info.requestName;const rules={\"Merchant login\":[\"applicationApproved\",\"adminToken\",\"applicationId\"],\"Current user\":[\"merchantToken\"],\"Buyer payment lookup\":[\"paymentId\"],\"Upload receipt image\":[\"paymentId\"],\"Submit buyer concern\":[\"paymentId\"],\"List payments\":[\"merchantToken\"],\"Create checkout payment\":[\"merchantToken\"],\"Approve receipt\":[\"merchantToken\",\"paymentId\",\"receiptUploaded\"],\"Reject receipt (use separate payment)\":[\"merchantToken\",\"rejectPaymentId\"],\"Audit history\":[\"merchantToken\",\"paymentId\"],\"Recoverable payments\":[\"merchantToken\"],\"Analytics\":[\"merchantToken\"],\"Daily analytics\":[\"merchantToken\"],\"Update tracking\":[\"merchantToken\",\"paymentId\",\"receiptApproved\"],\"Mark dispatched\":[\"merchantToken\",\"paymentId\",\"receiptApproved\"],\"Mark delivered\":[\"merchantToken\",\"paymentId\",\"receiptApproved\"],\"Fulfillment CSV\":[\"merchantToken\"],\"Koombiyo manifest CSV\":[\"merchantToken\"],\"Shipping labels HTML\":[\"merchantToken\"],\"List inventory\":[\"merchantToken\"],\"Create inventory item\":[\"merchantToken\"],\"Update inventory item\":[\"merchantToken\",\"inventoryId\"],\"Delete inventory item\":[\"merchantToken\",\"inventoryId\"],\"Overview\":[\"adminToken\"],\"Applications\":[\"adminToken\"],\"Approve application\":[\"adminToken\",\"applicationId\"],\"Reject application\":[\"adminToken\",\"rejectApplicationId\"],\"List merchants\":[\"adminToken\"],\"Create merchant\":[\"adminToken\"],\"Update merchant\":[\"adminToken\",\"merchantId\"],\"Merchant risk profile\":[\"adminToken\",\"merchantId\"],\"Risk reports\":[\"adminToken\"],\"Review risk report\":[\"adminToken\",\"riskReportId\"]};const missing=(rules[n]||[]).filter(k=>{const v=pm.environment.get(k);return v==null||String(v).trim()===''||(k==='applicationApproved'&&String(v)!=='true');});if(missing.length){console.warn('Skipping '+n+'; missing prerequisites: '+missing.join(', '));pm.execution.skipRequest();}"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "pm.test('HTTP response is successful',()=>pm.expect(pm.response.code).to.be.within(200,299));",
+          "if(pm.response.code>=200&&pm.response.code<300){let d={};try{d=pm.response.json();}catch(e){}const n=pm.info.requestName;if(n==='Create checkout payment'&&d.payment){pm.environment.set('paymentId',d.payment.id);pm.environment.set('orderId',d.payment.orderId);}if(n==='Create inventory item'&&d.item)pm.environment.set('inventoryId',d.item.id);if(n==='Create merchant'&&d.merchant)pm.environment.set('merchantId',d.merchant.id);if(n==='Submit buyer concern'&&d.report)pm.environment.set('riskReportId',d.report.id);}"
+        ]
+      }
+    }
+  ]
+}
