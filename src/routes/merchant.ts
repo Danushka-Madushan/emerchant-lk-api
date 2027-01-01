@@ -1,6 +1,8 @@
 import { PaymentStatus, Prisma } from "@prisma/client";
 import { Hono } from "hono";
 import { randomHex } from "../lib/auth";
+import { lookupBuyerTrust } from "../lib/ocr";
+import { dispatchOcrVerdictOutbox } from "../lib/ocr-verdict-outbox";
 import { buildPaymentLink, normalizePhoneDigits, sanitizeItems, serializePayment, validateDispatchTransition, type DispatchState } from "../lib/payments";
 import { requireAuth } from "../middleware/auth";
 import type { AppEnv } from "../types";
@@ -217,6 +219,13 @@ merchantRoutes.post("/payments", async (c) => {
   const paymentId = `pay_${randomHex(6)}`;
   const paymentLink = buildPaymentLink(c.env.RECEIPT_PORTAL_URL ?? "", paymentId);
 
+  // Trust lookup is advisory and bounded; OCR outages must never block checkout creation.
+  const buyerTrust = buyerPhone
+    ? await lookupBuyerTrust(c.env.OCR_API_URL, buyerPhone, fetch, 2_500, c.env.OCR_INTERNAL_API_KEY)
+    : null;
+  const buyerTrustLookupStatus = !buyerPhone ? "NOT_PROVIDED" : buyerTrust ? "CHECKED" : "UNAVAILABLE";
+  const buyerTrustCheckedAt = buyerPhone && c.env.OCR_API_URL?.trim() ? new Date() : null;
+
   let created;
   try {
     created = await prisma.$transaction(async (tx) => {
@@ -232,6 +241,13 @@ merchantRoutes.post("/payments", async (c) => {
           accountNumber: accountNumber.slice(0, 40),
           accountHolder: accountHolder ? accountHolder.slice(0, 80) : null,
           buyerPhone: buyerPhone ? buyerPhone.slice(0, 32) : null,
+          buyerTrustLookupStatus,
+          buyerTrustScore: buyerTrust?.score ?? null,
+          buyerTrustFlaggedCount: buyerTrust?.flaggedCount ?? null,
+          buyerTrustVerifiedCount: buyerTrust?.verifiedCount ?? null,
+          buyerTrustLowWarning: buyerTrust?.lowTrustWarning ?? false,
+          buyerTrustWarningBanner: buyerTrust?.warningBanner ?? null,
+          buyerTrustCheckedAt,
           buyerName: buyerName ? buyerName.slice(0, 120) : null,
           buyerAddress: buyerAddress ? buyerAddress.slice(0, 240) : null,
           buyerCity: buyerCity ? buyerCity.slice(0, 100) : null,
@@ -251,7 +267,10 @@ merchantRoutes.post("/payments", async (c) => {
           event: "CHECKOUT_CREATED",
           fromStatus: null,
           toStatus: "PENDING",
-          metadata: { orderId, amount: amountNum.toFixed(2), currency, itemCount: items.length },
+          metadata: {
+            orderId, amount: amountNum.toFixed(2), currency, itemCount: items.length,
+            buyerTrustLookupStatus, buyerTrustLowWarning: buyerTrust?.lowTrustWarning ?? false,
+          },
         },
       });
       const quantities = new Map<string, number>();
@@ -324,33 +343,7 @@ merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
 
   let ocrVerdictResult: unknown = null;
   let ocrSyncWarning: string | null = null;
-  if (latestReceipt.ocrReceiptId && latestReceipt.verdict !== verdict && c.env.OCR_API_URL) {
-    const formBody = new URLSearchParams({ verdict });
-    if (payment.buyerPhone) {
-      formBody.set("buyer_phone", payment.buyerPhone);
-    }
-    const ocrBase = c.env.OCR_API_URL.replace(/\/+$/, "");
-    const ocrRes = await fetch(
-      `${ocrBase}/receipts/${encodeURIComponent(latestReceipt.ocrReceiptId)}/verdict`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-        },
-        body: formBody.toString(),
-      }
-    ).catch((err) => {
-      ocrSyncWarning = err instanceof Error ? err.message : "OCR sync failed";
-      return null;
-    });
-
-    if (ocrRes?.ok) {
-      ocrVerdictResult = await ocrRes.json().catch(() => null);
-    } else if (ocrRes) {
-      ocrSyncWarning = `OCR API verdict returned HTTP ${ocrRes.status}`;
-    }
-  }
+  let ocrOutboxId: string | null = null;
 
   const nextStatus = verdict === "approved" ? "VERIFIED" : "REJECTED";
   let updated;
@@ -369,6 +362,17 @@ merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
       where: { id: latestReceipt.id },
       data: { verdict, verdictAt: new Date() },
     });
+    if (latestReceipt.ocrReceiptId) {
+      const outbox = await tx.ocrVerdictOutbox.create({
+        data: {
+          receiptSubmissionId: latestReceipt.id,
+          ocrReceiptId: latestReceipt.ocrReceiptId,
+          buyerPhone: payment.buyerPhone,
+          verdict,
+        },
+      });
+      ocrOutboxId = outbox.id;
+    }
     await tx.paymentAuditEvent.create({
       data: {
         paymentId: payment.id,
@@ -376,7 +380,12 @@ merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
         event: verdict === "approved" ? "MERCHANT_VERIFIED_PAYMENT" : "MERCHANT_REJECTED_PAYMENT",
         fromStatus: "PROCESSING",
         toStatus: nextStatus,
-        metadata: { receiptId: latestReceipt.id, verdict, courierUpdated: courierName !== undefined || trackingNumber !== undefined },
+        metadata: {
+          receiptId: latestReceipt.id,
+          verdict,
+          courierUpdated: courierName !== undefined || trackingNumber !== undefined,
+          ocrVerdictOutboxId: ocrOutboxId,
+        },
       },
     });
 
@@ -406,6 +415,19 @@ merchantRoutes.post("/payments/:paymentId/verdict", async (c) => {
       return c.json({ error: "Payment was already reviewed or its status changed. Refresh before retrying." }, 409);
     }
     throw error;
+  }
+
+  // PostgreSQL verdict and outbox record are already committed. Attempt delivery
+  // immediately, but leave failures queued for the scheduled retry worker.
+  if (ocrOutboxId) {
+    try {
+      const dispatch = await dispatchOcrVerdictOutbox(prisma, c.env, { onlyId: ocrOutboxId, limit: 1 });
+      const result = dispatch.results.find((item) => item.id === ocrOutboxId);
+      if (result?.delivered) ocrVerdictResult = result.response ?? { synchronized: true };
+      else ocrSyncWarning = "OCR verdict synchronization is queued for automatic retry.";
+    } catch {
+      ocrSyncWarning = "OCR verdict synchronization is queued for automatic retry.";
+    }
   }
 
   return c.json({
