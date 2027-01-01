@@ -8,6 +8,8 @@
     "deploy": "prisma generate && wrangler deploy",
     "typecheck": "tsc --noEmit",
     "test": "node --test payments.test.mjs receipt-integrations.test.mjs",
+    "test:api": "vitest run --config vitest.config.js",
+    "test:api:watch": "vitest --config vitest.config.js",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:integration-test": "node scripts/dev-db-integration-test.mjs",
@@ -26,6 +28,7 @@
     "@types/pg": "^8.23.1",
     "prisma": "7.10.1",
     "typescript": "^5.9.3",
+    "vitest": "^3.2.4",
     "wrangler": "^4.171.0"
   },
   "engines": {
