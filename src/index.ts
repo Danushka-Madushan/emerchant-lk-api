@@ -2,6 +2,9 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { createPrismaClient } from "./lib/prisma";
 import { dispatchOcrVerdictOutbox } from "./lib/ocr-verdict-outbox";
+import { dispatchMerchantNotifications } from "./lib/merchant-notifications";
+import { deviceRoutes } from "./routes/devices";
+import { dispatchRoutes } from "./routes/dispatch";
 import { adminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
 import { merchantRoutes } from "./routes/merchant";
@@ -61,6 +64,8 @@ app.get("/health", (c) =>
 app.route("/api/auth", authRoutes);
 app.route("/api/public", publicRoutes);
 app.route("/api/merchant", merchantRoutes);
+app.route("/api/merchant/devices", deviceRoutes);
+app.route("/api/merchant/dispatch-batches", dispatchRoutes);
 app.route("/api/admin", adminRoutes);
 
 // Backwards-compatible public aliases for receipt-portal
@@ -83,6 +88,13 @@ export default {
         }
       } catch (error) {
         console.error("OCR verdict outbox processing failed:", error instanceof Error ? error.message : "unknown error");
+      }
+
+      try {
+        const notifications = await dispatchMerchantNotifications(prisma, env, { limit: 50 });
+        if (notifications.processed > 0) console.log(`Merchant notifications: processed=${notifications.processed}, delivered=${notifications.results.filter((item) => item.delivered).length}`);
+      } catch (error) {
+        console.error("Merchant notification delivery failed:", error instanceof Error ? error.message : "unknown error");
       }
 
       const now = new Date();
