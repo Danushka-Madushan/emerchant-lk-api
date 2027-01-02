@@ -12,6 +12,9 @@ export interface Bindings {
   IMGBB_API_KEY?: string;
   OCR_API_URL?: string;
   OCR_INTERNAL_API_KEY?: string;
+  FCM_PROJECT_ID?: string;
+  FCM_CLIENT_EMAIL?: string;
+  FCM_PRIVATE_KEY?: string;
   RECEIPT_PORTAL_URL?: string;
   CORS_ALLOWED_ORIGINS?: string;
   ADMIN_BOOTSTRAP_EMAIL?: string;
