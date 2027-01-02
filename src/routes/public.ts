@@ -388,6 +388,19 @@ publicRoutes.post("/payments/:paymentId/receipt", async (c) => {
         },
       },
     });
+    if (existing.merchantId) {
+      await tx.merchantNotification.create({
+        data: {
+          merchantId: existing.merchantId,
+          paymentId: existing.id,
+          receiptId: receipt.id,
+          type: "RECEIPT_SUBMITTED",
+          title: "New receipt submitted",
+          body: `A buyer submitted a bank slip for order ${existing.orderId}.`,
+          target: `/dashboard?payment=${encodeURIComponent(existing.id)}`,
+        },
+      });
+    }
     return tx.payment.findUniqueOrThrow({
       where: { id: existing.id },
       include: { receipts: { orderBy: { createdAt: "desc" } } },
