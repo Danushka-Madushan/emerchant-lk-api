@@ -7,7 +7,7 @@
     "dev": "wrangler dev",
     "deploy": "prisma generate && wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "test": "node --test payments.test.mjs receipt-integrations.test.mjs",
+    "test": "node --test payments.test.mjs receipt-integrations.test.mjs ocr-verdict-outbox.test.mjs merchant-notifications.test.mjs dispatch-batches.test.mjs analytics.test.mjs",
     "test:api": "vitest run --config vitest.config.js",
     "test:api:watch": "vitest --config vitest.config.js",
     "db:generate": "prisma generate",
