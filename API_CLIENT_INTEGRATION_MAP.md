@@ -42,13 +42,20 @@ The merchant dashboard is `emerchant-lk-web-client` (`https://portal.emerchantlk
 | `POST /api/merchant/payments/:paymentId/verdict` | `submitVerdict` | Approve or reject a receipt while the payment is in `PROCESSING`. |
 | `GET /api/merchant/payments/:paymentId/audit` | `getPaymentAudit` | Inspect the payment lifecycle audit events. |
 | `GET /api/merchant/payments/recoverable` | `listRecoverablePayments` | Show old pending links and prepare WhatsApp recovery messages. Backend notification mode is `draft_only`; the client does not send messages automatically. |
-| `GET /api/merchant/analytics` | `getMerchantAnalytics` | Summary counts, conversion rate and 30-day verified revenue. |
-| `GET /api/merchant/analytics/daily?days=` | `getDailyAnalytics` | Daily link and verification activity. |
+| `GET /api/merchant/analytics` | `getMerchantAnalytics` | Payment counts, current pending/processing/verified LKR amounts, 30-day verified amount and average/median time from link creation to the merchant-verification audit event. |
+| `GET /api/merchant/analytics/daily?days=` | `getDailyAnalytics` | Link-created cohorts include current pending/processing amounts and their verified share; verification-day event counts/amounts are grouped by merchant-verification day; Asia/Colombo boundaries. |
 | `PATCH /api/merchant/payments/:paymentId/tracking` | `updatePaymentTracking` | Save courier and tracking details after payment verification. |
 | `PATCH /api/merchant/payments/:paymentId/dispatch` | `updatePaymentDispatch` | Move a verified order through `DISPATCHED` then `DELIVERED`. The API enforces transition ordering. |
 | `GET /api/merchant/fulfillment/export.csv` | `downloadFulfillmentFile("export")` | Download the general fulfillment export. |
 | `GET /api/merchant/fulfillment/koombiyo.csv` | `downloadFulfillmentFile("koombiyo")` | Download the Koombiyo manifest. |
 | `GET /api/merchant/fulfillment/labels.html` | `downloadFulfillmentFile("labels")` | Download print-ready shipping labels. |
+| `/api/merchant/devices` | Mobile client contract (not wired yet) | Register/revoke FCM device tokens for the authenticated merchant user. Token is never returned; platform is `ANDROID` or `IOS`. |
+| `GET /api/merchant/devices/notifications` | Mobile client contract (not wired yet) | Read merchant notification history/status. |
+| `GET /api/merchant/dispatch-batches` | `listDispatchBatches` | List the merchant dispatch batches. |
+| `POST /api/merchant/dispatch-batches` | `createDispatchBatch` | Create a batch from verified, undispatched payment IDs. |
+| `PATCH /api/merchant/dispatch-batches/:batchId/status` | `updateDispatchBatchStatus` | Transition a batch through ready, dispatched, completed or cancelled. |
+| `GET /api/merchant/dispatch-batches/:batchId/manifest.csv` | `downloadDispatchManifest` | Download an immutable batch manifest. |
+| `GET /api/merchant/dispatch-batches/:batchId/labels.html` | `openDispatchLabels` | Open A4 print-ready QR labels; use browser Save as PDF. |
 | `GET /api/merchant/inventory` | `listInventory` | Inventory list. |
 | `POST /api/merchant/inventory` | `createInventoryItem` | Create an inventory item. |
 | `PATCH /api/merchant/inventory/:inventoryId` | `updateInventoryItem` | Update name, price, stock quantity or active state. |
@@ -71,13 +78,17 @@ The homepage/admin application is `emerchant-lk-web-admin` (`https://emerchantlk
 | `GET /api/admin/risk-reports?status=OPEN` | `listRiskReports` | Buyer-submitted concern queue. |
 | `PATCH /api/admin/risk-reports/:riskReportId` | `updateRiskReport` | Mark a report `REVIEWED` or `DISMISSED`. |
 
+## Recoverable-sales lifecycle caveat
+
+The current `GET /api/merchant/payments/recoverable` helper returns `draft_only` WhatsApp drafts for `PENDING` payments older than 24 hours with no receipt. The Worker Cron expires receipt-free payments after their configured 10–15 minute stock hold and changes them to `REJECTED`. This is a contract/lifecycle mismatch: ordinary unsubmitted links will no longer be PENDING after 24 hours. Do not assume this list contains active links, reactivate expired payments, or send reminders automatically. Decide whether merchant-initiated recovery should create a fresh payment link and reservation before extending this workflow.
+
 ## Server-to-server OCR integration
 
 Browser applications must not invoke OCR directly. The receipt portal submits the file to `POST /api/public/payments/:paymentId/receipt`; the Worker calls the OCR service using `OCR_API_URL` and the server-owned payment context. Checkout creation also queries `GET /buyers/{phone}/trust`, and receipt upload refreshes the trust snapshot from the OCR response. The Worker records each merchant verdict in PostgreSQL's `OcrVerdictOutbox` in the same transaction as the payment decision, attempts delivery immediately, and retries failures from the five-minute scheduled handler with a lease and backoff. OCR treats a replay of the same verdict as already applied and rejects a conflicting verdict. Private OCR routes require the shared `OCR_INTERNAL_API_KEY` in the `X-OCR-API-Key` header; configure the same secret in Cloudflare Worker and Railway OCR variables. The OCR base URL is `https://ocr-api.emerchantlk.app` in production.
 
 ## Mobile client status
 
-`emerchant-lk-mobile-client` is not connected to the API yet.
+`emerchant-lk-mobile-client` is not connected to the API yet. The P1 push-notification backend contract is now ready for later wiring: register FCM tokens after authenticated login, revoke them on sign-out/token rotation, and load notification history through the merchant devices routes. No mobile repository files were changed in this pass.
 
 Its Android entry point currently renders the Compose starter `App()`. The POS screen and repository are demo implementations; `PosScreen` is not referenced by the app entry point, and the project has no configured shared HTTP client or token/session flow.
 
