@@ -6,6 +6,7 @@ import { dispatchOcrVerdictOutbox } from "../lib/ocr-verdict-outbox";
 import { buildPaymentLink, normalizePhoneDigits, sanitizeItems, serializePayment, validateDispatchTransition, type DispatchState } from "../lib/payments";
 import { requireAuth } from "../middleware/auth";
 import type { AppEnv } from "../types";
+import { buildDailyAnalyticsSeries, sriLankaDayStartUtc, summarizeVerifications } from "../lib/analytics";
 
 export const merchantRoutes = new Hono<AppEnv>();
 
@@ -64,18 +65,66 @@ merchantRoutes.get("/analytics", async (c) => {
   const user = c.get("authUser")!;
   const prisma = c.get("prisma");
   const where = user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" };
-  const since = new Date();
-  since.setDate(since.getDate() - 30);
-  const [total, verified, processing, rejected, pending, recent] = await Promise.all([
+  const since = sriLankaDayStartUtc(new Date(), 29);
+
+  const [
+    total,
+    verified,
+    processing,
+    rejected,
+    pending,
+    pendingAmount,
+    processingAmount,
+    verifiedAmount,
+    verificationEvents,
+  ] = await Promise.all([
     prisma.payment.count({ where }),
     prisma.payment.count({ where: { ...where, status: "VERIFIED" } }),
     prisma.payment.count({ where: { ...where, status: "PROCESSING" } }),
     prisma.payment.count({ where: { ...where, status: "REJECTED" } }),
     prisma.payment.count({ where: { ...where, status: "PENDING" } }),
-    prisma.payment.findMany({ where: { ...where, status: "VERIFIED", updatedAt: { gte: since } }, select: { amount: true, updatedAt: true } }),
+    prisma.payment.aggregate({ where: { ...where, status: "PENDING" }, _sum: { amount: true } }),
+    prisma.payment.aggregate({ where: { ...where, status: "PROCESSING" }, _sum: { amount: true } }),
+    prisma.payment.aggregate({ where: { ...where, status: "VERIFIED" }, _sum: { amount: true } }),
+    prisma.paymentAuditEvent.findMany({
+      where: {
+        event: "MERCHANT_VERIFIED_PAYMENT",
+        createdAt: { gte: since },
+        payment: { is: where },
+      },
+      orderBy: { createdAt: "asc" },
+      select: { createdAt: true, payment: { select: { amount: true, createdAt: true } } },
+      take: 10_000,
+    }),
   ]);
-  const revenue30d = recent.reduce((sum, payment) => sum + Number(payment.amount), 0);
-  return c.json({ analytics: { totalPayments: total, verifiedPayments: verified, processingPayments: processing, rejectedPayments: rejected, pendingPayments: pending, conversionRate: total ? Number((verified / total * 100).toFixed(2)) : 0, revenue30d: revenue30d.toFixed(2), revenueCurrency: "LKR", periodDays: 30 } });
+
+  const verification = summarizeVerifications(verificationEvents);
+  const verifiedAmount30d = verification.verifiedAmount;
+
+  return c.json({
+    analytics: {
+      totalPayments: total,
+      verifiedPayments: verified,
+      processingPayments: processing,
+      rejectedPayments: rejected,
+      pendingPayments: pending,
+      conversionRate: total ? Number((verified / total * 100).toFixed(2)) : 0,
+      pendingAmount: pendingAmount._sum.amount?.toFixed(2) ?? "0.00",
+      processingAmount: processingAmount._sum.amount?.toFixed(2) ?? "0.00",
+      verifiedAmount: verifiedAmount._sum.amount?.toFixed(2) ?? "0.00",
+      verifiedAmount30d,
+      // Keep the established property for existing dashboard consumers.
+      revenue30d: verifiedAmount30d,
+      revenueCurrency: "LKR",
+      currency: "LKR",
+      periodDays: 30,
+      periodStart: since.toISOString(),
+      reportingTimeZone: "Asia/Colombo",
+      averageVerificationMinutes30d: verification.averageVerificationMinutes,
+      medianVerificationMinutes30d: verification.medianVerificationMinutes,
+      conversionTimeSampleCount30d: verification.conversionTimeSampleCount,
+    },
+  });
 });
 
 merchantRoutes.get("/analytics/daily", async (c) => {
@@ -84,39 +133,35 @@ merchantRoutes.get("/analytics/daily", async (c) => {
   const where = user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" };
   const daysRaw = Number(c.req.query("days") ?? 30);
   const days = Number.isSafeInteger(daysRaw) ? Math.max(7, Math.min(90, daysRaw)) : 30;
-  const start = new Date();
-  start.setUTCHours(0, 0, 0, 0);
-  start.setUTCDate(start.getUTCDate() - (days - 1));
-  const payments = await prisma.payment.findMany({
-    where: { ...where, createdAt: { gte: start } },
-    select: { amount: true, status: true, createdAt: true, updatedAt: true },
-    orderBy: { createdAt: "asc" },
-    take: 10000,
+  const start = sriLankaDayStartUtc(new Date(), days - 1);
+
+  const [payments, verificationEvents] = await Promise.all([
+    prisma.payment.findMany({
+      where: { ...where, createdAt: { gte: start } },
+      select: { amount: true, status: true, createdAt: true },
+      orderBy: { createdAt: "asc" },
+      take: 10_000,
+    }),
+    prisma.paymentAuditEvent.findMany({
+      where: {
+        event: "MERCHANT_VERIFIED_PAYMENT",
+        createdAt: { gte: start },
+        payment: { is: where },
+      },
+      orderBy: { createdAt: "asc" },
+      select: { createdAt: true, payment: { select: { amount: true, createdAt: true } } },
+      take: 10_000,
+    }),
+  ]);
+
+  const series = buildDailyAnalyticsSeries(days, start, payments, verificationEvents);
+  return c.json({
+    days,
+    currency: "LKR",
+    reportingTimeZone: "Asia/Colombo",
+    periodStart: start.toISOString(),
+    series,
   });
-  const series = new Map<string, { linksCreated: number; verifiedCount: number; verifiedRevenue: number; pendingCount: number }>();
-  for (let offset = 0; offset < days; offset++) {
-    const date = new Date(start);
-    date.setUTCDate(start.getUTCDate() + offset);
-    series.set(date.toISOString().slice(0, 10), { linksCreated: 0, verifiedCount: 0, verifiedRevenue: 0, pendingCount: 0 });
-  }
-  for (const payment of payments) {
-    const created = series.get(payment.createdAt.toISOString().slice(0, 10));
-    if (created) {
-      created.linksCreated++;
-      if (payment.status === "PENDING" || payment.status === "PROCESSING") created.pendingCount++;
-    }
-    if (payment.status === "VERIFIED") {
-      const verifiedDay = series.get(payment.updatedAt.toISOString().slice(0, 10));
-      if (verifiedDay) {
-        verifiedDay.verifiedCount++;
-        verifiedDay.verifiedRevenue += Number(payment.amount);
-      }
-    }
-  }
-  return c.json({ days, currency: "LKR", series: [...series.entries()].map(([date, values]) => ({
-    date, ...values, verifiedRevenue: values.verifiedRevenue.toFixed(2),
-    conversionRate: values.linksCreated ? Number((values.verifiedCount / values.linksCreated * 100).toFixed(2)) : 0,
-  })) });
 });
 
 merchantRoutes.post("/payments", async (c) => {
@@ -590,6 +635,8 @@ merchantRoutes.patch("/payments/:paymentId/dispatch", async (c) => {
     where: { OR: [{ id }, { orderId: id }], ...(user.role === "ADMIN" ? {} : { merchantId: user.merchantId ?? "__none__" }) },
   });
   if (!payment) return c.json({ error: "Payment not found." }, 404);
+  const activeBatchItem = await prisma.dispatchBatchItem.findFirst({ where: { paymentId: payment.id, active: true }, select: { id: true } });
+  if (activeBatchItem) return c.json({ error: "This order belongs to an active dispatch batch. Update its dispatch status through the batch workflow." }, 409);
   const transitionError = validateDispatchTransition(payment.status, payment.dispatchStatus as DispatchState, nextDispatch);
   if (transitionError) return c.json({ error: transitionError }, 409);
   if (nextDispatch === payment.dispatchStatus) return c.json({ payment: serializePayment({ ...payment, receipts: [] }), unchanged: true });
@@ -607,6 +654,8 @@ merchantRoutes.patch("/payments/:paymentId/dispatch", async (c) => {
         },
       });
       if (claim.count !== 1) throw new Error("DISPATCH_STATE_RACE");
+      const batchItem = await tx.dispatchBatchItem.findFirst({ where: { paymentId: payment.id, active: true }, select: { id: true } });
+      if (batchItem) throw new Error("ORDER_IN_ACTIVE_BATCH");
       const result = await tx.payment.findUniqueOrThrow({ where: { id: payment.id } });
       await tx.paymentAuditEvent.create({
         data: {
@@ -621,6 +670,9 @@ merchantRoutes.patch("/payments/:paymentId/dispatch", async (c) => {
   } catch (error) {
     if (error instanceof Error && error.message === "DISPATCH_STATE_RACE") {
       return c.json({ error: "Dispatch status changed concurrently. Refresh the order before retrying." }, 409);
+    }
+    if (error instanceof Error && error.message === "ORDER_IN_ACTIVE_BATCH") {
+      return c.json({ error: "This order belongs to an active dispatch batch. Update its dispatch status through the batch workflow." }, 409);
     }
     throw error;
   }
