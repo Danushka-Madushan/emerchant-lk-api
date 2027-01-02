@@ -3,6 +3,10 @@ JWT_SECRET="replace-with-long-random-secret"
 IMGBB_API_KEY=""
 OCR_API_URL="http://localhost:8000"
 OCR_INTERNAL_API_KEY="set-the-same-random-secret-on-the-ocr-service"
+FCM_PROJECT_ID="your-firebase-project-id"
+FCM_CLIENT_EMAIL="firebase-adminsdk-xxxxx@your-project.iam.gserviceaccount.com"
+# Store the full PEM service-account private key as a Worker secret; never commit it.
+# FCM_PRIVATE_KEY is intentionally omitted from this example.
 RECEIPT_PORTAL_URL="http://localhost:5173"
 ADMIN_BOOTSTRAP_EMAIL="admin@emerchantlk.app"
 ADMIN_BOOTSTRAP_PASSWORD="ChangeMe123!"
