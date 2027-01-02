@@ -51,6 +51,7 @@ model User {
   merchant     Merchant?     @relation(fields: [merchantId], references: [id], onDelete: SetNull)
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
+  deviceTokens MerchantDeviceToken[]
 
   @@index([merchantId])
 }
@@ -69,6 +70,8 @@ model Merchant {
   users          User[]
   inventoryItems InventoryItem[]
   payments       Payment[]
+  dispatchBatches DispatchBatch[]
+  notifications  MerchantNotification[]
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 }
@@ -148,6 +151,8 @@ model Payment {
   reservations       InventoryReservation[]
   auditEvents        PaymentAuditEvent[]
   riskReports        PaymentRiskReport[]
+  dispatchBatchItems DispatchBatchItem[]
+  notifications       MerchantNotification[]
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
 
@@ -247,4 +252,90 @@ model PaymentAuditEvent {
 
   @@index([paymentId, createdAt(sort: Desc)])
   @@index([event, createdAt(sort: Desc)])
+}
+
+model MerchantDeviceToken {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  platform    String
+  token       String   @unique
+  tokenHash   String   @unique
+  deviceLabel String?
+  active      Boolean  @default(true)
+  lastSeenAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId, active])
+}
+
+model MerchantNotification {
+  id            String   @id @default(cuid())
+  merchantId    String
+  merchant      Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  paymentId     String
+  payment       Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  receiptId     String   @unique
+  type          String
+  title         String
+  body          String
+  target        String
+  status        String   @default("QUEUED")
+  attempts      Int      @default(0)
+  nextAttemptAt DateTime @default(now())
+  lockedAt      DateTime?
+  deliveredAt   DateTime?
+  lastError     String?
+  deliveredTokenHashes Json?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([merchantId, createdAt(sort: Desc)])
+}
+
+model DispatchBatch {
+  id           String             @id @default(cuid())
+  merchantId   String
+  merchant     Merchant           @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  batchNumber  String
+  status       String             @default("OPEN")
+  notes        String?
+  items        DispatchBatchItem[]
+  events       DispatchBatchEvent[]
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  closedAt     DateTime?
+  dispatchedAt DateTime?
+
+  @@unique([merchantId, batchNumber])
+  @@index([merchantId, status, createdAt(sort: Desc)])
+}
+
+model DispatchBatchItem {
+  id        String        @id @default(cuid())
+  batchId   String
+  batch     DispatchBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  paymentId String
+  payment   Payment       @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  snapshot  Json
+  qrValue   String        @unique
+  active    Boolean       @default(true)
+  createdAt DateTime      @default(now())
+
+  @@unique([batchId, paymentId])
+  @@index([paymentId])
+}
+
+model DispatchBatchEvent {
+  id          String        @id @default(cuid())
+  batchId     String
+  batch       DispatchBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  actorUserId String?
+  event       String
+  metadata    Json?
+  createdAt   DateTime      @default(now())
+
+  @@index([batchId, createdAt(sort: Desc)])
 }
